@@ -1,5 +1,158 @@
-import SwiftUI
+import Foundation
 import ImageIO
+
+/// Shared by batch and picker so reopening the sheet cannot bypass Retry-After.
+actor ScrapeGate {
+  static let shared = ScrapeGate()
+  private let spacing: TimeInterval
+  private var next = Date.distantPast
+  private var blocked: (until: Date, error: ScrapeHTTPFailure)?
+  init(spacing: TimeInterval = 0.7) { self.spacing = spacing }
+
+  func pace() async throws {
+    while true {
+      try Task.checkCancellation()
+      if let blocked, blocked.until > Date() { throw blocked.error }
+      let wait = next.timeIntervalSinceNow
+      if wait <= 0 { next = Date().addingTimeInterval(spacing); return }
+      try await Task.sleep(nanoseconds: UInt64(min(wait, 1) * 1e9))
+    }
+  }
+  func check(_ response: URLResponse) throws {
+    guard let http = response as? HTTPURLResponse else { throw URLError(.badServerResponse) }
+    guard !(200..<300).contains(http.statusCode) else { return }
+    let error = ScrapeHTTPFailure(response: http)
+    if error.status == 429 {
+      let until = Date().addingTimeInterval(error.retryAfter ?? 60)
+      if until > (blocked?.until ?? .distantPast) { blocked = (until, error) }
+    }
+    throw error
+  }
+}
+
+struct ScrapeHTTPFailure: ScrapeStop {
+  var stopFallback: Bool { status == 429 }
+  let status: Int
+  let retryAfter: TimeInterval?
+  init(response: HTTPURLResponse) {
+    status = response.statusCode
+    let raw = response.value(forHTTPHeaderField: "Retry-After")?.trimmingCharacters(in: .whitespaces) ?? ""
+    if let seconds = UInt64(raw) { retryAfter = min(Double(seconds), Date.distantFuture.timeIntervalSinceNow) }
+    else {
+      let format = DateFormatter()
+      format.locale = Locale(identifier: "en_US_POSIX"); format.timeZone = TimeZone(secondsFromGMT: 0)
+      format.dateFormat = "EEE',' dd MMM yyyy HH':'mm':'ss z"
+      retryAfter = format.date(from: raw).map { max(0, $0.timeIntervalSinceNow) }
+    }
+  }
+}
+
+struct ScrapeFailure: ChineseUIError {
+  let stage: String
+  let cause: Error
+  static func at<T>(_ stage: String, _ operation: () async throws -> T) async throws -> T {
+    do { return try await operation() }
+    catch let error as ScrapeFailure { throw error }
+    catch { throw ScrapeFailure(stage: stage, cause: error) }
+  }
+  static func allowFallback(_ error: Error) throws {
+    try Task.checkCancellation()
+    let cause = (error as? Self)?.cause ?? error
+    if (cause as? ScrapeHTTPFailure)?.status == 429 || cause is CancellationError { throw error }
+  }
+  var errorDescription: String? {
+    if let http = cause as? ScrapeHTTPFailure {
+      let reason: String
+      switch http.status {
+      case 429: reason = "服务限流。" + (http.retryAfter.map { "请在 \(Int(ceil($0))) 秒后重试。" } ?? "请稍后重试。")
+      case 401, 403: reason = "服务拒绝访问。"
+      default: reason = "服务返回错误响应。"
+      }
+      return "\(stage) · HTTP \(http.status) · \(reason)"
+    }
+    let e = cause as NSError
+    let reason: String
+    switch (e.domain, e.code) {
+    case (NSURLErrorDomain, URLError.badServerResponse.rawValue): reason = "服务器响应无效。"
+    case (NSURLErrorDomain, URLError.cannotLoadFromNetwork.rawValue): reason = "无法从网络加载数据。"
+    case (NSCocoaErrorDomain, NSFileReadNoPermissionError), (NSCocoaErrorDomain, NSFileWriteNoPermissionError): reason = "本地文件访问权限不足。"
+    default: reason = (cause as? LocalizedError)?.errorDescription ?? L10n.message(for: cause)
+    }
+    return "\(stage) · \(e.domain) \(e.code) · \(reason)"
+  }
+}
+
+struct ManualTagMatch {
+  let gate: ScrapeGate
+  init(gate: ScrapeGate = .shared) { self.gate = gate }
+  func catalog<T>(_ stage: String, _ operation: () async throws -> T) async throws -> T {
+    try await ScrapeFailure.at(stage) {
+      try await PoolCatalog.$scrapeRequest.withValue({ request in
+        try await gate.pace()
+        let (data, response) = try await URLSession.shared.data(for: request)
+        try await gate.check(response)
+        return data
+      }, operation: operation)
+    }
+  }
+  func search(_ query: String) async throws -> [Song] {
+    var appleError: Error?
+    do {
+      let rows = try await catalog("Apple 目录搜索") { try await PoolCatalog.scrapeSongs(query) }
+      if !rows.isEmpty { return rows }
+    } catch { try ScrapeFailure.allowFallback(error); appleError = error }
+    do {
+      let rows = try await qq(query)
+      if rows.isEmpty, let appleError { throw appleError }; return rows
+    } catch { try ScrapeFailure.allowFallback(error); throw appleError ?? error }
+  }
+  private func qq(_ term: String) async throws -> [Song] {
+    try await catalog("QQ 音乐目录搜索") { try await PoolCatalog.scrapeQQ(term) }
+  }
+  private func image(_ url: URL) async throws -> Data {
+    try await ScrapeFailure.at("下载封面") {
+      try await ArtworkCatalog.download(.init(id: 0, title: "", detail: "", thumbnail: url), before: gate.pace, check: { try await gate.check($0) }, allowFallback: ScrapeFailure.allowFallback)
+    }
+  }
+  func artwork(_ chosen: Song) async throws -> Data {
+    var directError: Error?
+    if let url = chosen.artwork, ArtworkCatalog.isTrustedImage(url) {
+      do { return try await image(url) }
+      catch { try ScrapeFailure.allowFallback(error); directError = error }
+    }
+    let rows: [Song]
+    do { rows = chosen.platform == "tx" ? [] : try await qq("\(chosen.title) \(chosen.artist)") }
+    catch { try ScrapeFailure.allowFallback(error); throw directError ?? error }
+    let norm = AlbumCatalogKey.normalized
+    let urls = Set(rows.filter { row in
+      guard norm(row.title) == norm(chosen.title), norm(row.artist) == norm(chosen.artist),
+        norm(row.album ?? "") == norm(chosen.album ?? "") else { return false }
+      if let a = chosen.isrc, let b = row.isrc, a.caseInsensitiveCompare(b) != .orderedSame { return false }
+      if let a = chosen.duration, let b = row.duration, abs(a-b) > 3 { return false }
+      return true
+    }.compactMap(\.artwork).filter { $0.host == "y.gtimg.cn" && ArtworkCatalog.isTrustedImage($0) })
+    guard urls.count == 1, let url = urls.first else {
+      throw directError ?? ScrapeFailure(stage: "校验封面版本", cause: SourceFailure("没有唯一匹配此录音及专辑版本的封面。"))
+    }
+    return try await image(url)
+  }
+  @MainActor func write(_ chosen: Song, local: Data?, file: () throws -> URL) async throws -> Bool {
+    let known = { (s: String?) in !["", "未知", "未知艺人", "未知歌手", "未知专辑", "unknown", "unknown artist", "unknown album"].contains(AlbumCatalogKey.normalized(s ?? "")) }
+    guard known(chosen.title), known(chosen.artist), known(chosen.album), let album = chosen.album else {
+      throw ScrapeFailure(stage: "校验候选", cause: SourceFailure("候选缺少歌名、艺人或专辑。"))
+    }
+    let bytes: Data
+    if let local { bytes = local } else { bytes = try await artwork(chosen) }
+    try Task.checkCancellation()
+    let target = try await ScrapeFailure.at("检查本地文件") { try file() }
+    return try await ScrapeFailure.at("写入音频文件") {
+      try await EmbeddedTagWriter.write(file: target, cover: bytes, title: chosen.title, artist: chosen.artist, album: album)
+    }
+  }
+}
+
+#if os(iOS)
+import SwiftUI
 
 private struct ScrapeIssue: Identifiable {
   let song: Song
@@ -10,12 +163,10 @@ private struct ScrapeIssue: Identifiable {
 }
 
 private enum ScrapeError: ChineseUIError {
-  case changed, artwork, incomplete, writer(String)
+  case changed, writer(String)
   var errorDescription: String? {
     switch self {
     case .changed: return "文件已更改、已移除或不属于本应用，请重新检查。"
-    case .artwork: return "没有可写入的有效封面。"
-    case .incomplete: return "候选缺少歌名、艺人或专辑。"
     case .writer(let message): return message
     }
   }
@@ -44,12 +195,12 @@ private final class TagScrapeJob: ObservableObject {
     let ambiguous: Bool
   }
   private static func lookup(_ key: AlbumCatalogKey) async throws -> Release {
-    let page = try await PoolCatalog.search("\(key.title) \(key.artist)")
-    let albums = page.albums.filter { AlbumCatalogKey($0.title, $0.subtitle) == key }
+    let entries = try await ManualTagMatch().catalog("搜索专辑") { try await PoolCatalog.scrapeAlbums("\(key.title) \(key.artist)") }
+    let albums = entries.filter { AlbumCatalogKey($0.title, $0.subtitle) == key }
     guard let album = AlbumCatalog.unique(albums, for: key) else {
       return Release(tracks: [], ambiguous: !albums.isEmpty)
     }
-    let songs = try await PoolCatalog.tracks(album).songs
+    let songs = try await ManualTagMatch().catalog("查询专辑曲目") { try await PoolCatalog.scrapeTracks(album) }
     guard album.trackCount.map({ $0 == songs.count }) ?? true else { return Release(tracks: [], ambiguous: true) }
     return Release(tracks: songs, ambiguous: false)
   }
@@ -63,6 +214,7 @@ private final class TagScrapeJob: ObservableObject {
       total = songs.count
       var releases: [AlbumCatalogKey: Result<Release, Error>] = [:]
       var seen = Set<String>()
+      var throttled = false
       for song in songs {
         if Task.isCancelled { break }
         guard let file = library.tagScrapeFile(song), seen.insert(file.path).inserted else { excluded += 1; continue }
@@ -89,9 +241,9 @@ private final class TagScrapeJob: ObservableObject {
               releases[key] = cached
             }
             do { release = try cached.get() }
-            catch { guard local != nil else { throw error }; release = Release(tracks: [], ambiguous: false) }
+            catch { try ScrapeFailure.allowFallback(error); guard local != nil else { throw error }; release = Release(tracks: [], ambiguous: false) }
           } else {
-            release = Release(tracks: try await PoolCatalog.searchSongs(Self.query(song)), ambiguous: false)
+            release = Release(tracks: try await ManualTagMatch().search(Self.query(song)), ambiguous: false)
           }
           try Task.checkCancellation()
           let norm = AlbumCatalogKey.normalized
@@ -108,10 +260,11 @@ private final class TagScrapeJob: ObservableObject {
         } catch {
           if Task.isCancelled { break }
           issues.append(.init(song: song, reason: L10n.message(for: error), failed: true, stamp: stamp))
+          do { try ScrapeFailure.allowFallback(error) } catch { throttled = true; break }
         }
       }
       if written > 0 { await library.indexLocalFiles() }
-      status = Task.isCancelled ? "已取消" : total == 0 ? "资料库中没有本地文件" : "处理完成"
+      status = Task.isCancelled ? "已取消" : throttled ? "服务限流，已停止处理" : total == 0 ? "资料库中没有本地文件" : "处理完成"
       running = false; task = nil
     }
   }
@@ -126,24 +279,16 @@ private final class TagScrapeJob: ObservableObject {
     return data
   }
   private static func write(_ song: Song, match: Song, local: Data?, stamp: String, library: Library) async throws -> Bool {
-    guard complete(match), let album = match.album else { throw ScrapeError.incomplete }
-    let data: Data
-    if let local { data = local }
-    else if let url = match.artwork, ArtworkCatalog.isAppleImage(url) {
-      data = try await ArtworkCatalog.download(.init(id: 0, title: match.title, detail: match.artist, thumbnail: url))
-    } else { throw ScrapeError.artwork }
-    try Task.checkCancellation()
-    guard let file = library.tagScrapeFile(song), library.indexedTagScrapeStamp(song, file: file) == stamp else { throw ScrapeError.changed }
-    do { return try await EmbeddedTagWriter.write(file: file, cover: data, title: match.title, artist: match.artist, album: album) }
-    catch let error as LocalizedError {
-      if let detail = error.errorDescription { throw ScrapeError.writer(detail) }; throw error
+    try await ManualTagMatch().write(match, local: local) {
+      guard let file = library.tagScrapeFile(song), library.indexedTagScrapeStamp(song, file: file) == stamp else { throw ScrapeError.changed }
+      return file
     }
   }
   func apply(_ song: Song, candidate: Song, library: Library) async throws {
     guard let stamp = issues.first(where: { $0.id == song.id })?.stamp else { throw ScrapeError.changed }
     let local = await Self.localImage(library.artworkOverride(for: song) ?? song.artwork)
     // A manually chosen recording uses its catalog art unless an explicit artwork override exists.
-    let preferred = library.artworkOverride(for: song) != nil || !ArtworkCatalog.isAppleImage(candidate.artwork) ? local : nil
+    let preferred = library.artworkOverride(for: song) != nil || !ArtworkCatalog.isTrustedImage(candidate.artwork) ? local : nil
     let changed = try await Self.write(song, match: candidate, local: preferred, stamp: stamp, library: library)
     issues.removeAll { $0.id == song.id }
     if changed { written += 1; await library.indexLocalFiles() } else { covered += 1 }
@@ -216,7 +361,7 @@ private struct TagCandidatePicker: View {
     task = Task {
       defer { busy = false }
       do {
-        let results = try await PoolCatalog.searchSongs(query)
+        let results = try await ManualTagMatch().search(query)
         try Task.checkCancellation(); rows = results
         message = rows.isEmpty ? "没有找到候选，请修改关键词后重试。" : "选择正确的录音，再确认写入。"
       } catch { message = Task.isCancelled ? "已取消搜索。" : L10n.message(for: error) }
@@ -234,7 +379,7 @@ private struct TagCandidatePicker: View {
     NavigationStack {
       List {
         Section("本地文件") { Text(song.title); Text(song.url?.lastPathComponent ?? "").font(.caption).foregroundStyle(.secondary) }
-        Section("搜索 Apple Music 目录") {
+        Section("搜索 Apple Music 或 QQ 音乐目录") {
           TextField("歌名、艺人或专辑", text: $query).submitLabel(.search).onSubmit(search).disabled(busy)
           Button("搜索候选", action: search).disabled(busy || query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
         }
@@ -255,3 +400,4 @@ private struct TagCandidatePicker: View {
     .onChange(of: phase) { if $0 != .active { task?.cancel() } }
   }
 }
+#endif

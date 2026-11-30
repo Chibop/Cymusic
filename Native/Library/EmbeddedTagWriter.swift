@@ -18,6 +18,27 @@ enum EmbeddedTagWriter {
         return try await worker.write(file, cover, [title, artist, album])
     }
 
+    static func edit(file: URL, changes: [String: String]) async throws {
+        try Task.checkCancellation()
+        let allowed: Set<String> = ["TITLE", "ARTIST", "ALBUM", "ALBUMARTIST", "TRACKNUMBER", "DISCNUMBER"]
+        guard !changes.isEmpty, Set(changes.keys).isSubset(of: allowed) else { throw Failure.unsupported }
+        try await editWorker.write(file, changes)
+    }
+
+    private static let editWorker = EditWorker()
+    private actor EditWorker {
+        func write(_ file: URL, _ changes: [String: String]) throws {
+            guard file.isFileURL else { throw Failure.unsupported }
+            var coordinationError: NSError?
+            var result: Result<Void, Error>?
+            NSFileCoordinator().coordinate(writingItemAt: file, options: .forReplacing, error: &coordinationError) { url in
+                result = Result { try EmbeddedTagWriter.editUpdate(url, changes) }
+            }
+            if let result { try result.get(); return }
+            throw coordinationError ?? Failure.changed as NSError
+        }
+    }
+
     private static let worker = Worker()
     private actor Worker {
         func write(_ file: URL, _ cover: Data, _ values: [String]) throws -> Bool {
@@ -118,6 +139,99 @@ enum EmbeddedTagWriter {
         guard try Stamp(url) == before else { throw Failure.changed }
         _ = try FileManager.default.replaceItemAt(url, withItemAt: staging)
         return true
+    }
+
+    // Text-only metadata edits use a separate path so artwork saves retain their existing behavior.
+    private static func editUpdate(_ url: URL, _ changes: [String: String]) throws {
+        try Task.checkCancellation()
+        let stamp = try Stamp(url)
+        let input = try FileHandle(forReadingFrom: url)
+        defer { try? input.close() }
+        let magic = try read(input, 4), flac = magic == Data("fLaC".utf8)
+        try input.seek(toOffset: 0)
+        let prefix: Data
+        if flac { prefix = try editFlac(input, changes) }
+        else { prefix = try editMP3(input, changes, stamp.size) }
+        let offset = try input.offset()
+        try checkAudio(url, flac ? kAudioFileFLACType : kAudioFileMP3Type)
+        let staging = url.deletingLastPathComponent().appendingPathComponent(".cymusic-edit-\(UUID().uuidString).\(flac ? "flac" : "mp3")")
+        try prefix.write(to: staging, options: .withoutOverwriting)
+        defer { try? FileManager.default.removeItem(at: staging) }
+        let output = try FileHandle(forUpdating: staging); defer { try? output.close() }
+        try output.seekToEnd(); var left = stamp.size - Int64(offset)
+        guard left > 0 else { throw Failure.invalid }
+        while left > 0 { try Task.checkCancellation(); let bytes = try read(input, min(chunk, Int(left))); try output.write(contentsOf: bytes); left -= Int64(bytes.count) }
+        try output.synchronize(); try checkAudio(staging, flac ? kAudioFileFLACType : kAudioFileMP3Type)
+        try Task.checkCancellation(); guard try Stamp(url) == stamp else { throw Failure.changed }
+        _ = try FileManager.default.replaceItemAt(url, withItemAt: staging)
+    }
+
+    private static let frameMap = ["TITLE":"TIT2", "ARTIST":"TPE1", "ALBUM":"TALB", "ALBUMARTIST":"TPE2", "TRACKNUMBER":"TRCK", "DISCNUMBER":"TPOS"]
+    private static func editMP3(_ input: FileHandle, _ changes: [String:String], _ size: Int64) throws -> Data {
+        let header = try read(input, 10); var version = 4, frames = Data(), offset: UInt64 = 0
+        let changedIDs = Set(changes.keys.compactMap { frameMap[$0] })
+        if header.starts(with: "ID3".utf8) {
+            version = Int(header[3]); guard [3,4].contains(version), header[4] == 0, header[5] == 0 else { throw Failure.unsupported }
+            let n = try number(header[6..<10], 7); guard n <= metadataLimit else { throw Failure.unsupported }
+            let body = try read(input,n); var i = 0
+            while i < n && body[i] != 0 {
+                guard n-i >= 10 else { throw Failure.invalid }
+                let raw = String(decoding: body[i..<i+4], as: UTF8.self), len = try number(body[i+4..<i+8],version == 4 ? 7:8)
+                guard raw.utf8.count == 4, len >= 1, len <= n-i-10, body[i+8] == 0 else { throw Failure.unsupported }
+                guard !["CHAP","CTOC","ASPI","SEEK","RBUF","SIGN"].contains(raw) else { throw Failure.unsupported }
+                guard body[i..<i+4].allSatisfy({ (65...90).contains($0) || (48...57).contains($0) }) else { throw Failure.invalid }
+                if !changedIDs.contains(raw) { frames.append(body[i..<i+10+len]) }
+                i += 10+len
+            }
+            guard body[i...].allSatisfy({$0 == 0}) else { throw Failure.invalid }
+            offset = UInt64(10+n)
+        }
+        try input.seek(toOffset: offset); let sync = try read(input,4)
+        guard sync[0] == 255, sync[1] & 0xe6 == 0xe2, sync[1] & 0x18 != 8 else { throw Failure.unsupported }
+        if size >= 128 { try input.seek(toOffset: UInt64(size-128)); if try read(input,3) == Data("TAG".utf8) { throw Failure.unsupported } }
+        if size >= 32 { try input.seek(toOffset: UInt64(size-32)); if try read(input,8) == Data("APETAGEX".utf8) { throw Failure.unsupported } }
+        for (key,id) in frameMap.sorted(by: {$0.key < $1.key}) {
+            guard let value = changes[key], !value.isEmpty else { continue }
+            let utf = try text(value), content: Data = version == 4 ? Data([3])+utf : Data([1,255,254])+Data(value.utf16.flatMap{[UInt8(truncatingIfNeeded:$0),UInt8($0 >> 8)]})
+            frames.append(contentsOf:id.utf8); frames.append(packed(content.count,bits:version == 4 ? 7:8)); frames.append(contentsOf:[0,0]); frames.append(content)
+        }
+        guard frames.count <= metadataLimit else { throw Failure.unsupported }
+        try input.seek(toOffset:offset)
+        return Data("ID3".utf8)+Data([UInt8(version),0,0])+packed(frames.count,bits:7)+frames
+    }
+
+    private static func editFlac(_ input: FileHandle, _ changes: [String:String]) throws -> Data {
+        var prefix = try read(input,4), last = false, found = false, lastIndex = 4
+        while !last {
+            let h = try read(input,4), kind = h[0]&127, n = try number(h[1...]); guard kind < 127, prefix.count+n <= metadataLimit else { throw Failure.invalid }
+            var data = try read(input,n); last = h[0]&128 != 0
+            guard (kind == 0) == (prefix.count == 4), kind != 0 || n == 34 else { throw Failure.invalid }
+            lastIndex = prefix.count
+            if kind == 4 { guard !found else { throw Failure.invalid }; found = true; data = try editVorbis(data,changes) }
+            guard data.count < 1<<24, prefix.count + data.count + 4 <= metadataLimit else { throw Failure.unsupported }
+            prefix.append((last ? 0x80:0)|kind); prefix.append(packed(data.count,3)); prefix.append(data)
+        }
+        if !found && changes.values.contains(where: { !$0.isEmpty }) {
+            let block = try editVorbis(Data(repeating: 0, count: 8), changes)
+            guard prefix.count + block.count + 4 <= metadataLimit else { throw Failure.unsupported }
+            prefix[lastIndex] &= 0x7f
+            prefix.append(0x84); prefix.append(packed(block.count, 3)); prefix.append(block)
+        }
+        return prefix
+    }
+
+    private static func editVorbis(_ data: Data, _ changes: [String:String]) throws -> Data {
+        var i=0
+        func integer() throws -> Int { guard data.count-i >= 4 else { throw Failure.invalid }; defer{i += 4}; return try number(Data(data[i..<i+4].reversed())) }
+        func field() throws -> Data { let n=try integer(); guard n <= data.count-i else { throw Failure.invalid }; defer{i += n}; return data[i..<i+n] }
+        let vendor = try field(), count = try integer(); guard count <= (data.count-i)/4 else { throw Failure.invalid }
+        let keys = Set(changes.keys), names = Set(["TITLE","ARTIST","ALBUM","ALBUMARTIST","TRACKNUMBER","DISCNUMBER"])
+        var kept=[Data]()
+        for _ in 0..<count { let item=try field(); if let eq=item.firstIndex(of:61), names.contains(String(decoding:item[..<eq],as:UTF8.self).uppercased()) { let k=String(decoding:item[..<eq],as:UTF8.self).uppercased(); if keys.contains(k) { continue } }; kept.append(Data(item)) }
+        guard i == data.count else { throw Failure.invalid }
+        for k in keys.sorted() where !(changes[k] ?? "").isEmpty { let v=try text(changes[k]!); kept.append(Data((k+"=").utf8)+v) }
+        var out=Data(); func put(_ d:Data){out.append(contentsOf: packed(d.count).reversed());out.append(d)}
+        put(Data(vendor)); out.append(contentsOf: packed(kept.count).reversed()); for item in kept {put(item)}; return out
     }
 
     private static func number(_ bytes: Data, _ bits: Int = 8) throws -> Int {

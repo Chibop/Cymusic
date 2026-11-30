@@ -40,7 +40,35 @@ enum LanyueCatalog: String, CaseIterable {
     }
 }
 
+protocol ScrapeStop: Error { var stopFallback: Bool { get } }
+
 enum PoolCatalog {
+    @TaskLocal static var scrapeRequest: ((URLRequest) async throws -> Data)?
+
+    // Scraping uses public endpoints so every response (including Retry-After) is observable.
+    static func scrapeSongs(_ term: String) async throws -> [Song] {
+        try await scrapeRegions { try await iTunes(term, country: $0) }
+    }
+    static func scrapeAlbums(_ term: String) async throws -> [Entry] {
+        try await scrapeRegions { country in
+            try await publicRows("search", query: ["term": term, "entity": "album", "limit": "25"], country: country)
+                .compactMap { $0.album(Context(country: country)) }
+        }
+    }
+    static func scrapeTracks(_ entry: Entry) async throws -> [Song] {
+        guard let country = entry.context.country else { throw URLError(.badURL) }
+        return try await publicRows("lookup", query: ["id": entry.id, "entity": "song", "limit": "200"], country: country)
+            .filter { $0.collectionId.map(String.init) == entry.id }.compactMap(\.song)
+    }
+    private static func scrapeRegions<T>(_ request: (String) async throws -> [T]) async throws -> [T] {
+        var last: Error?
+        for country in ["cn", "hk", "us"] {
+            do { let rows = try await request(country); if !rows.isEmpty { return rows } }
+            catch { try Task.checkCancellation(); if let stop = error as? ScrapeStop, stop.stopFallback { throw error }; last = error }
+        }
+        if let last { throw last }; return []
+    }
+
     enum Kind: String, CaseIterable, Identifiable {
         case songs = "歌曲", albums = "专辑", artists = "艺人"
         var id: Self { self }
@@ -85,6 +113,7 @@ enum PoolCatalog {
         guard let url = parts.url else { throw URLError(.badURL) }
         var request = URLRequest(url: url, timeoutInterval: 15)
         request.setValue(referer, forHTTPHeaderField: "Referer")
+        if let scrapeRequest { return try await scrapeRequest(request) }
         let (data, response) = try await URLSession.shared.data(for: request)
         DownloadTrace.current?.note("目录响应 HTTP \((response as? HTTPURLResponse)?.statusCode ?? 0)，\(data.count) 字节")
         try BulkHTTP.check(response)
@@ -336,6 +365,35 @@ enum PoolCatalog {
             guard rid.hasPrefix("MUSIC_"), let numeric = Int64(rid.dropFirst(6)), numeric > 0 else { return nil }
             var song = Song(id: String(rid.dropFirst(6)), title: title, artist: artist, platform: "kw", album: row["ALBUM"] as? String, duration: seconds)
             song.nativeIDs = ["musicRid": rid, "songmid": song.id]
+            return song
+        }
+    }
+
+    /// Suggestions omit the album. Resolve the returned recording IDs together so
+    /// artwork always comes from the selected recording's own album metadata.
+    static func scrapeQQ(_ term: String) async throws -> [Song] {
+        let referer = "https://y.qq.com/"
+        let suggestions = try await fetch("https://c.y.qq.com/splcloud/fcgi-bin/smartbox_new.fcg", ["key": term, "format": "json"], referer: referer)
+        let json = try JSONSerialization.jsonObject(with: suggestions) as? SourceJSON
+        guard json?["code"] as? Int == 0, let data = json?["data"] as? SourceJSON,
+              let items = (data["song"] as? SourceJSON)?["itemlist"] as? [SourceJSON] else { throw URLError(.cannotParseResponse) }
+        let mids = items.prefix(5).compactMap { $0["mid"] as? String }.filter { !$0.isEmpty }
+        guard !mids.isEmpty else { return [] }
+        var rpc: SourceJSON = ["comm": ["ct": 24, "cv": 0]]
+        for (i, mid) in mids.enumerated() {
+            rpc["track\(i)"] = ["module": "music.pf_song_detail_svr", "method": "get_song_detail_yqq", "param": ["song_mid": mid]]
+        }
+        let query = try JSONSerialization.data(withJSONObject: rpc)
+        let details = try await fetch("https://u.y.qq.com/cgi-bin/musicu.fcg", ["data": String(decoding: query, as: UTF8.self)], referer: referer)
+        let result = try JSONSerialization.jsonObject(with: details) as? SourceJSON
+        guard result?["code"] as? Int == 0 else { throw URLError(.cannotParseResponse) }
+        return try mids.enumerated().compactMap { i, mid in
+            guard let item = result?["track\(i)"] as? SourceJSON, item["code"] as? Int == 0,
+                  let info = (item["data"] as? SourceJSON)?["track_info"] as? SourceJSON,
+                  var song = SourceCatalog.qqSong(info)?.song, song.id == mid else { throw URLError(.cannotParseResponse) }
+            let album = info["album"] as? SourceJSON
+            song.album = (album?["name"] ?? album?["title"]) as? String
+            song.duration = (info["interval"] as? NSNumber)?.doubleValue
             return song
         }
     }

@@ -1,4 +1,5 @@
 import Foundation
+import ImageIO
 
 /// Public Apple catalog artwork; no MusicKit account or playback permission needed.
 enum ArtworkCatalog {
@@ -14,6 +15,10 @@ enum ArtworkCatalog {
   static func isAppleImage(_ url: URL?) -> Bool {
     guard let url, url.scheme == "https", let host = url.host?.lowercased() else { return false }
     return host.hasSuffix(".mzstatic.com")
+  }
+  static func isTrustedImage(_ url: URL?) -> Bool {
+    guard let url, url.scheme == "https", let host = url.host?.lowercased() else { return false }
+    return isAppleImage(url) || host == "y.gtimg.cn"
   }
   static func search(_ query: String, albumMode: Bool) async throws -> ResultPage {
     var empty: ResultPage?
@@ -44,18 +49,31 @@ enum ArtworkCatalog {
   }
 
   static func download(_ candidate: Candidate) async throws -> Data {
+    try await download(candidate, before: {}, check: { response in
+      guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else { throw URLError(.badServerResponse) }
+    }, allowFallback: { _ in try Task.checkCancellation() })
+  }
+  static func download(_ candidate: Candidate, before: () async throws -> Void,
+                       check: (URLResponse) async throws -> Void, allowFallback: (Error) throws -> Void) async throws -> Data {
     let thumbnail = candidate.thumbnail
-    guard isAppleImage(thumbnail) else { throw URLError(.unsupportedURL) }
+    guard ArtworkCatalog.isTrustedImage(candidate.thumbnail) else { throw URLError(.unsupportedURL) }
     let larger = thumbnail.deletingLastPathComponent().appendingPathComponent(thumbnail.lastPathComponent.replacingOccurrences(of: "100x100", with: "760x760"))
     var failure: Error = URLError(.cannotDecodeContentData)
     for url in larger == thumbnail ? [thumbnail] : [larger, thumbnail] {
       do {
+        try await before()
         let (temp, response) = try await URLSession.shared.download(for: URLRequest(url: url, timeoutInterval: 18))
         defer { try? FileManager.default.removeItem(at: temp) }
-        guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode), isAppleImage(http.url), http.mimeType?.hasPrefix("image/") == true,
+        try await check(response)
+        guard ArtworkCatalog.isTrustedImage(response.url), response.mimeType?.hasPrefix("image/") == true,
           let n = try temp.resourceValues(forKeys: [.fileSizeKey]).fileSize, (1...12_000_000).contains(n) else { throw URLError(.cannotDecodeContentData) }
-        return try Data(contentsOf: temp)
-      } catch { try Task.checkCancellation(); failure = error }
+        let data = try Data(contentsOf: temp)
+        guard let source = CGImageSourceCreateWithData(data as CFData, nil),
+          let type = CGImageSourceGetType(source) as String?, ["public.jpeg", "public.png"].contains(type),
+          CGImageSourceCreateThumbnailAtIndex(source, 0, [kCGImageSourceCreateThumbnailFromImageAlways: true, kCGImageSourceThumbnailMaxPixelSize: 1] as CFDictionary) != nil,
+          CGImageSourceGetStatusAtIndex(source, 0) == .statusComplete else { throw URLError(.cannotDecodeContentData) }
+        return data
+      } catch { try allowFallback(error); failure = error }
     }
     throw failure
   }

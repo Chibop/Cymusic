@@ -454,6 +454,23 @@ final class Library: ObservableObject {
     return URL(fileURLWithPath: path)
   }
 
+  #if os(iOS)
+  func editMetadata(_ song: Song, changes: [String:String]) async throws {
+    guard let file = tagScrapeFile(song) else { throw SourceFailure("只能编辑 CyMusic 管理的本地音频文件") }
+    try await EmbeddedTagWriter.edit(file: file, changes: changes)
+    var next = store
+    if let i = next.songs.firstIndex(where: { $0.id == song.id }) {
+      if let value = changes["TITLE"] { next.songs[i].title = value; next.displayTitles?[song.id] = nil }
+      if let value = changes["ARTIST"] { next.songs[i].artist = value }
+      if let value = changes["ALBUM"] { next.songs[i].album = value }
+      if let value = changes["ALBUMARTIST"] { next.songs[i].albumArtist = value }
+      next.media?[song.id] = nil
+      guard save(next) else { throw SourceFailure("文件已写入，但资料库更新失败，请重新打开应用") }
+    }
+    await indexLocalFiles()
+  }
+  #endif
+
   func hasIndexedEmbeddedCover(_ song: Song, file: URL) -> Bool {
     guard let m = store.media?[song.id], m.stamp == DiskMedia.stamp(file) else { return false }
     return m.cover != nil

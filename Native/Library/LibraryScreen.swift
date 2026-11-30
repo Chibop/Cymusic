@@ -948,6 +948,7 @@ private struct CollectionTracksView: View {
 private struct LibraryTracks: View {
   @EnvironmentObject var library: Library
   @State private var artwork: Song?
+  @State private var editingMetadata: Song?
   @State private var renaming: Song?
   @State private var draftTitle = ""
   let queue: [Song]
@@ -982,6 +983,7 @@ private struct LibraryTracks: View {
           }.frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
         }.buttonStyle(.plain).accessibilityIdentifier("library.track." + song.id)
         Menu {
+          Button("修改元数据") { editingMetadata = song }
           Button("修改名称") {
             draftTitle = title
             renaming = song
@@ -1011,6 +1013,7 @@ private struct LibraryTracks: View {
         .accessibilityIdentifier("library.more." + song.id)
       }
     }.sheet(item: $artwork) { ArtworkPickerSheet(seed: $0, albumMode: false) }
+      .sheet(item: $editingMetadata) { MetadataEditor(song: $0) }
       .alert("修改名称", isPresented: Binding(get: { renaming != nil }, set: { if !$0 { renaming = nil } }), presenting: renaming) { song in
         TextField("歌曲名称", text: $draftTitle)
         Button("保存") { _ = library.rename(song, to: draftTitle) }
