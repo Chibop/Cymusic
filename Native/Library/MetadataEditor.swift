@@ -16,7 +16,7 @@ import SwiftUI
       Form {
         Section { ForEach(fields, id: \.0) { key, label in
           VStack(alignment: .leading) { Text(verbatim: label).font(.caption).foregroundStyle(.secondary); TextField(label, text: Binding(get: { values[key] ?? "" }, set: { values[key] = $0 })).accessibilityLabel(label) }
-        } } footer: { Text("保存会修改 CyMusic 内的音频文件，不会修改系统音乐资料库。目前支持常见 MP3 和 FLAC；保留封面及未编辑的标签。") }
+        } } footer: { Text("保存会修改 CyMusic 内的音频文件，不会修改系统音乐资料库。目前支持常见 MP3、FLAC、AAC 及单音轨 AAC/M4A；保留封面及未编辑的标签。") }
         if let failure { Text(verbatim: failure).foregroundStyle(.red) }
       }.disabled(busy).navigationTitle("修改元数据").toolbar {
         ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() }.disabled(busy) }

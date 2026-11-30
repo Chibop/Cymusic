@@ -223,7 +223,7 @@ private final class TagScrapeJob: ObservableObject {
         status = song.title
         do {
           guard let stamp else { throw ScrapeError.changed }
-          if let codec = library.tagScrapeCodec(song), !["MP3", "FLAC"].contains(codec) {
+          if let codec = library.tagScrapeCodec(song), !["MP3", "FLAC", "AAC"].contains(codec) {
             throw ScrapeError.writer("暂不支持写入 \(codec) 音频。")
           }
           let local = await Self.localImage(library.artworkOverride(for: song) ?? song.artwork)
@@ -309,7 +309,7 @@ struct TagScrapeScreen: View {
         } else {
           Button { job.start(library) } label: { Label("开始批量刮削", systemImage: "tag") }
         }
-      } footer: { Text("仅在前台逐首处理本应用的 MP3 和 FLAC 音频。已有内嵌封面的文件不会改动；其余文件可写入封面、歌名、艺人和专辑。") }
+      } footer: { Text("仅在前台逐首处理本应用的 MP3、FLAC 和 AAC 音频（包括常规单音轨 M4A）。已有内嵌封面的文件不会改动；其余文件可写入封面、歌名、艺人和专辑。") }
       Section("处理结果") {
         LabeledContent("状态", value: job.status)
         LabeledContent("已检查", value: "\(job.processed) / \(job.total)")

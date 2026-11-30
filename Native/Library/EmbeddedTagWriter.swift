@@ -103,7 +103,10 @@ enum EmbeddedTagWriter {
         defer { try? input.close() }
         let magic = try read(input, 4)
         let flac = magic == Data("fLaC".utf8)
-        let type = flac ? kAudioFileFLACType : kAudioFileMP3Type
+        if !flac, magic.first == 0, try read(input, 4) == Data("ftyp".utf8) {
+            return try updateM4A(url, input, before, Dictionary(uniqueKeysWithValues: zip(["TITLE", "ARTIST", "ALBUM"], values)), cover)
+        }
+        let type = flac ? kAudioFileFLACType : try framedAudioType(input, magic)
         try input.seek(toOffset: 0)
         let prefix: Data?
         if flac { prefix = try flacPrefix(input, cover, values) }
@@ -111,7 +114,7 @@ enum EmbeddedTagWriter {
         guard let prefix else { return false }
         let payload = try input.offset()
         try checkAudio(url, type)
-        let staging = url.deletingLastPathComponent().appendingPathComponent(".cymusic-\(UUID().uuidString).\(flac ? "flac" : "mp3")")
+        let staging = url.deletingLastPathComponent().appendingPathComponent(".cymusic-\(UUID().uuidString).\(fileExtension(type))")
         try prefix.write(to: staging, options: .withoutOverwriting)
         defer { try? FileManager.default.removeItem(at: staging) }
         let output = try FileHandle(forUpdating: staging)
@@ -148,22 +151,198 @@ enum EmbeddedTagWriter {
         let input = try FileHandle(forReadingFrom: url)
         defer { try? input.close() }
         let magic = try read(input, 4), flac = magic == Data("fLaC".utf8)
+        if !flac, magic.first == 0, try read(input, 4) == Data("ftyp".utf8) {
+            _ = try updateM4A(url, input, stamp, changes, nil)
+            return
+        }
+        let type = flac ? kAudioFileFLACType : try framedAudioType(input, magic)
         try input.seek(toOffset: 0)
         let prefix: Data
         if flac { prefix = try editFlac(input, changes) }
         else { prefix = try editMP3(input, changes, stamp.size) }
         let offset = try input.offset()
-        try checkAudio(url, flac ? kAudioFileFLACType : kAudioFileMP3Type)
-        let staging = url.deletingLastPathComponent().appendingPathComponent(".cymusic-edit-\(UUID().uuidString).\(flac ? "flac" : "mp3")")
+        try checkAudio(url, type)
+        let staging = url.deletingLastPathComponent().appendingPathComponent(".cymusic-edit-\(UUID().uuidString).\(fileExtension(type))")
         try prefix.write(to: staging, options: .withoutOverwriting)
         defer { try? FileManager.default.removeItem(at: staging) }
         let output = try FileHandle(forUpdating: staging); defer { try? output.close() }
         try output.seekToEnd(); var left = stamp.size - Int64(offset)
         guard left > 0 else { throw Failure.invalid }
         while left > 0 { try Task.checkCancellation(); let bytes = try read(input, min(chunk, Int(left))); try output.write(contentsOf: bytes); left -= Int64(bytes.count) }
-        try output.synchronize(); try checkAudio(staging, flac ? kAudioFileFLACType : kAudioFileMP3Type)
+        try output.synchronize(); try checkAudio(staging, type)
         try Task.checkCancellation(); guard try Stamp(url) == stamp else { throw Failure.changed }
         _ = try FileManager.default.replaceItemAt(url, withItemAt: staging)
+    }
+
+    // Only rebuild the iTunes metadata subtree of a conventional, self-contained movie.
+    // For fast-start files, leave a same-size free box and append the new moov. This
+    // keeps every media byte at its original offset, including the offsets in co64.
+    private struct Atom {
+        let name: String
+        let range: Range<Int>
+        var payload: Range<Int> { (range.lowerBound + 8)..<range.upperBound }
+    }
+
+    private static func atoms(_ data: Data, in range: Range<Int>) throws -> [Atom] {
+        var result = [Atom](), pos = range.lowerBound
+        while pos < range.upperBound {
+            guard range.upperBound - pos >= 8, result.count < 8192 else { throw Failure.invalid }
+            let size = try number(data[pos..<pos+4])
+            guard size >= 8, size <= range.upperBound - pos else { throw Failure.unsupported }
+            let name = String(decoding: data[pos+4..<pos+8].map(UInt16.init), as: UTF16.self)
+            result.append(Atom(name: name, range: pos..<pos+size))
+            pos += size
+        }
+        return result
+    }
+
+    private static func box(_ name: String, _ payload: Data) -> Data {
+        packed(8 + payload.count) + Data(name.unicodeScalars.map { UInt8($0.value) }) + payload
+    }
+
+    private static func updateM4A(_ url: URL, _ input: FileHandle, _ stamp: Stamp,
+                                  _ changes: [String: String], _ cover: Data?) throws -> Bool {
+        var pos: Int64 = 0, movieOffset: Int64?, movie = Data(), media = false, boxes = 0
+        while pos < stamp.size {
+            try input.seek(toOffset: UInt64(pos))
+            let header = try read(input, 8), size = Int64(try number(header.prefix(4)))
+            guard size >= 8, size <= stamp.size - pos, boxes < 8192 else { throw Failure.unsupported }
+            switch String(decoding: header.suffix(4), as: UTF8.self) {
+            case "moov":
+                guard movieOffset == nil, size <= metadataLimit else { throw Failure.unsupported }
+                movieOffset = pos
+                movie = try read(input, Int(size) - 8)
+            case "mdat": media = true
+            case "ftyp": guard pos == 0 else { throw Failure.unsupported }
+            case "free", "skip", "wide": break
+            default: throw Failure.unsupported // Includes fragmented movies and external indexes.
+            }
+            pos += size
+            boxes += 1
+        }
+        guard let movieOffset, media else { throw Failure.invalid }
+        try checkAudio(url, kAudioFileM4AType)
+        guard let updated = try movieWithTags(movie, changes, cover) else { return false }
+        guard updated.count <= metadataLimit else { throw Failure.unsupported }
+        let staging = url.deletingLastPathComponent().appendingPathComponent(".cymusic-\(UUID().uuidString).m4a")
+        try FileManager.default.copyItem(at: url, to: staging)
+        defer { try? FileManager.default.removeItem(at: staging) }
+        let out = try FileHandle(forUpdating: staging)
+        defer { try? out.close() }
+        try out.seek(toOffset: UInt64(movieOffset))
+        if movieOffset + Int64(movie.count + 8) == stamp.size {
+            try out.truncate(atOffset: UInt64(movieOffset))
+        } else {
+            try out.seek(toOffset: UInt64(movieOffset + 4))
+            try out.write(contentsOf: Data("free".utf8))
+            let zeros = Data(repeating: 0, count: min(chunk, movie.count))
+            var left = movie.count
+            while left > 0 {
+                try Task.checkCancellation()
+                let n = min(left, zeros.count)
+                try out.write(contentsOf: zeros.prefix(n))
+                left -= n
+            }
+            try out.seekToEnd()
+        }
+        try out.write(contentsOf: updated)
+        try out.synchronize()
+        try checkAudio(staging, kAudioFileM4AType)
+        try Task.checkCancellation()
+        guard try Stamp(url) == stamp else { throw Failure.changed }
+        _ = try FileManager.default.replaceItemAt(url, withItemAt: staging)
+        return true
+    }
+
+    private static func movieWithTags(_ movie: Data, _ changes: [String: String], _ cover: Data?) throws -> Data? {
+        let children = try atoms(movie, in: 0..<movie.count)
+        guard children.allSatisfy({ ["mvhd", "trak", "udta", "free"].contains($0.name) }),
+              children.filter({ $0.name == "trak" }).count == 1 else { throw Failure.unsupported }
+        // Refuse competing metadata layouts, including indexed (mdta) keys and item locations.
+        func unique(_ name: String, _ boxes: [Atom]) throws -> Atom? {
+            let found = boxes.filter { $0.name == name }
+            guard found.count <= 1 else { throw Failure.unsupported }; return found.first
+        }
+        let udta = try unique("udta", children)
+        let user = try udta.map { try atoms(movie, in: $0.payload) } ?? []
+        guard user.allSatisfy({ ["meta", "free"].contains($0.name) }) else { throw Failure.unsupported }
+        let meta = try unique("meta", user)
+        var handler = box("hdlr", packed(0) + packed(0) + Data("mdirappl".utf8) + packed(0) + packed(0) + Data([0]))
+        var metaChildren = [Atom]()
+        if let meta {
+            guard meta.payload.count >= 4, movie[meta.payload.prefix(4)].allSatisfy({ $0 == 0 }) else { throw Failure.unsupported }
+            metaChildren = try atoms(movie, in: (meta.payload.lowerBound+4)..<meta.payload.upperBound)
+            guard metaChildren.allSatisfy({ ["hdlr", "ilst", "free"].contains($0.name) }),
+                  let h = try unique("hdlr", metaChildren), h.payload.count >= 24,
+                  movie[h.payload.dropFirst(8).prefix(4)] == Data("mdir".utf8) else { throw Failure.unsupported }
+            handler = Data(movie[h.range])
+        }
+        let list = try unique("ilst", metaChildren)
+        let entries = try list.map { try atoms(movie, in: $0.payload) } ?? []
+        if cover != nil && entries.contains(where: { $0.name == "covr" }) { return nil }
+        let names = ["TITLE":"©nam", "ARTIST":"©ART", "ALBUM":"©alb", "ALBUMARTIST":"aART", "TRACKNUMBER":"trkn", "DISCNUMBER":"disk"]
+        var items = Data(), seen = Set<String>()
+        for entry in entries {
+            if cover != nil || !changes.keys.contains(where: { names[$0] == entry.name }) {
+                items.append(movie[entry.range])
+            }
+            seen.insert(entry.name)
+        }
+        for key in changes.keys.sorted() {
+            guard let name = names[key], let value = changes[key], !value.isEmpty,
+                  cover == nil || !seen.contains(name) else { continue }
+            var bytes: Data, kind = 1
+            if name == "trkn" || name == "disk" {
+                let parts = value.split(separator: "/", omittingEmptySubsequences: false)
+                guard (1...2).contains(parts.count), let index = UInt16(parts[0]), index > 0 else { throw Failure.invalid }
+                var total = 0
+                if let old = try unique(name, entries) {
+                    let nested = try atoms(movie, in: old.payload)
+                    guard nested.count == 1, let data = nested.first, data.name == "data", [14,16].contains(data.payload.count),
+                          movie[data.payload.prefix(8)].allSatisfy({ $0 == 0 }) else { throw Failure.unsupported }
+                    total = try number(movie[data.payload.dropFirst(12).prefix(2)])
+                }
+                if parts.count == 2 { guard let n = UInt16(parts[1]) else { throw Failure.invalid }; total = Int(n) }
+                bytes = packed(0, 2) + packed(Int(index), 2) + packed(total, 2) + packed(0, 2)
+                kind = 0
+            } else { bytes = try text(value) }
+            items.append(box(name, box("data", packed(kind) + packed(0) + bytes)))
+        }
+        if let cover {
+            let picture = try Picture(cover)
+            items.append(box("covr", box("data", packed(picture.mime == "image/jpeg" ? 13 : 14) + packed(0) + picture.bytes)))
+        }
+        func replace(_ child: Atom?, in range: Range<Int>, with replacement: Data) -> Data {
+            let target = child?.range ?? range.upperBound..<range.upperBound
+            return movie[range.lowerBound..<target.lowerBound] + replacement + movie[target.upperBound..<range.upperBound]
+        }
+        let ilst = box("ilst", items)
+        let metadata: Data
+        if let meta { metadata = box("meta", replace(list, in: meta.payload, with: ilst)) }
+        else { metadata = box("meta", packed(0) + handler + ilst) }
+        let userData = box("udta", replace(meta, in: udta?.payload ?? 0..<0, with: metadata))
+        let result = replace(udta, in: 0..<movie.count, with: userData)
+        return result == movie ? nil : box("moov", result)
+    }
+
+    private static func fileExtension(_ type: AudioFileTypeID) -> String {
+        if type == kAudioFileAAC_ADTSType { return "aac" }
+        return type == kAudioFileFLACType ? "flac" : "mp3"
+    }
+
+    private static func frameType(_ sync: Data) throws -> AudioFileTypeID {
+        if sync[0] == 255, sync[1] & 0xf6 == 0xf0, sync[2] & 0x3c < 0x34 { return kAudioFileAAC_ADTSType }
+        guard sync[0] == 255, sync[1] & 0xe6 == 0xe2, sync[1] & 0x18 != 8 else { throw Failure.unsupported }
+        return kAudioFileMP3Type
+    }
+
+    private static func framedAudioType(_ input: FileHandle, _ magic: Data) throws -> AudioFileTypeID {
+        guard magic.starts(with: "ID3".utf8) else { return try frameType(magic) }
+        try input.seek(toOffset: 6)
+        let length = try number(read(input, 4), 7)
+        guard length <= metadataLimit else { throw Failure.unsupported }
+        try input.seek(toOffset: UInt64(10 + length))
+        return try frameType(read(input, 4))
     }
 
     private static let frameMap = ["TITLE":"TIT2", "ARTIST":"TPE1", "ALBUM":"TALB", "ALBUMARTIST":"TPE2", "TRACKNUMBER":"TRCK", "DISCNUMBER":"TPOS"]
@@ -187,7 +366,7 @@ enum EmbeddedTagWriter {
             offset = UInt64(10+n)
         }
         try input.seek(toOffset: offset); let sync = try read(input,4)
-        guard sync[0] == 255, sync[1] & 0xe6 == 0xe2, sync[1] & 0x18 != 8 else { throw Failure.unsupported }
+        _ = try frameType(sync)
         if size >= 128 { try input.seek(toOffset: UInt64(size-128)); if try read(input,3) == Data("TAG".utf8) { throw Failure.unsupported } }
         if size >= 32 { try input.seek(toOffset: UInt64(size-32)); if try read(input,8) == Data("APETAGEX".utf8) { throw Failure.unsupported } }
         for (key,id) in frameMap.sorted(by: {$0.key < $1.key}) {
@@ -275,7 +454,7 @@ enum EmbeddedTagWriter {
         }
         try input.seek(toOffset: payload)
         let sync = try read(input, 4)
-        guard sync[0] == 255, sync[1] & 0xe6 == 0xe2, sync[1] & 0x18 != 8 else { throw Failure.unsupported }
+        _ = try frameType(sync)
         var trailer = size
         if size >= 128 {
             try input.seek(toOffset: UInt64(size-128))

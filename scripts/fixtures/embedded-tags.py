@@ -53,7 +53,7 @@ with tempfile.TemporaryDirectory() as tmp:
         print(name, 'PASS', audio, flush=True)
     unsupported = d/'wrong.mp3'
     ff('-f', 'lavfi', '-i', 'sine=duration=1', '-f', 'ipod', unsupported)
-    for data in [unsupported.read_bytes(), b'fLaC\x80\x00\x00\x22short', b'ID3\x04\0\0\xff\xff\xff\xff']:
+    for data in [unsupported.read_bytes()[:20], b'fLaC\x80\x00\x00\x22short', b'ID3\x04\0\0\xff\xff\xff\xff']:
         unsupported.write_bytes(data)
         assert subprocess.run([*invoke, unsupported, cover], capture_output=True).returncode == 1 and unsupported.read_bytes() == data
-    print('unsupported M4A, malformed FLAC and ID3 unchanged PASS')
+    print('truncated M4A, malformed FLAC and ID3 unchanged PASS')

@@ -836,6 +836,7 @@ private struct CollectionsView: View {
   @State private var namingPlaylist = false
   @State private var name = ""
   @State private var removing: Song?
+  @State private var editingMetadata: Song?
   var body: some View {
     List {
       row(.favorites, icon: "heart")
@@ -865,13 +866,14 @@ private struct CollectionsView: View {
         }
       }
       Section(selection.title(in: library)) {
-        LibraryTracks(
+        LibraryTracks(editingMetadata: $editingMetadata,
           queue: selection.tracks(in: library), playlist: playlistID, play: play, sheetStyle: true,
           removing: $removing)
       }
     }.navigationTitle("Library").toolbar {
       ToolbarItem(placement: .confirmationAction) { Button("完成") { dismiss() } }
     }.modifier(CacheRemoval(song: $removing))
+      .sheet(item: $editingMetadata) { MetadataEditor(song: $0) }
       .alert("New playlist", isPresented: $namingPlaylist) {
         TextField("Playlist name", text: $name)
         Button("Create") { library.createPlaylist(name) }
@@ -901,6 +903,7 @@ private struct SheetPlaylistDetail: View {
   let play: ([Song], Int) -> Void
   @State private var adding = false
   @State private var removing: Song?
+  @State private var editingMetadata: Song?
 
   var body: some View {
     let selection = ShelfCollection.playlist(playlistID)
@@ -911,7 +914,7 @@ private struct SheetPlaylistDetail: View {
         Text(verbatim: selection.title(in: library)).font(.title2.bold())
         Text("\(tracks.count) 首歌曲").font(.subheadline).foregroundStyle(.secondary)
       }.frame(maxWidth: .infinity).padding(.vertical).listRowSeparator(.hidden)
-      LibraryTracks(queue: tracks, playlist: playlistID, play: play, sheetStyle: true, removing: $removing)
+      LibraryTracks(editingMetadata: $editingMetadata, queue: tracks, playlist: playlistID, play: play, sheetStyle: true, removing: $removing)
     }.listStyle(.plain).navigationBarTitleDisplayMode(.inline)
       .toolbar {
         ToolbarItem(placement: .navigationBarLeading) {
@@ -920,6 +923,7 @@ private struct SheetPlaylistDetail: View {
         }
       }.sheet(isPresented: $adding) { PlaylistSongPicker(playlistID: playlistID) }
       .modifier(CacheRemoval(song: $removing))
+      .sheet(item: $editingMetadata) { MetadataEditor(song: $0) }
   }
 }
 
@@ -928,14 +932,16 @@ private struct CollectionTracksView: View {
   let selection: ShelfCollection
   let play: ([Song], Int) -> Void
   @State private var removing: Song?
+  @State private var editingMetadata: Song?
   var body: some View {
     List {
       let tracks = selection.tracks(in: library)
 
-      LibraryTracks(
+      LibraryTracks(editingMetadata: $editingMetadata,
           queue: tracks, playlist: playlistID, play: play,
           removing: $removing)
     }.listStyle(.plain).modifier(CacheRemoval(song: $removing))
+      .sheet(item: $editingMetadata) { MetadataEditor(song: $0) }
 
   }
   private var playlistID: UUID? {
@@ -948,7 +954,7 @@ private struct CollectionTracksView: View {
 private struct LibraryTracks: View {
   @EnvironmentObject var library: Library
   @State private var artwork: Song?
-  @State private var editingMetadata: Song?
+  @Binding var editingMetadata: Song?
   @State private var renaming: Song?
   @State private var draftTitle = ""
   let queue: [Song]
@@ -1013,7 +1019,6 @@ private struct LibraryTracks: View {
         .accessibilityIdentifier("library.more." + song.id)
       }
     }.sheet(item: $artwork) { ArtworkPickerSheet(seed: $0, albumMode: false) }
-      .sheet(item: $editingMetadata) { MetadataEditor(song: $0) }
       .alert("修改名称", isPresented: Binding(get: { renaming != nil }, set: { if !$0 { renaming = nil } }), presenting: renaming) { song in
         TextField("歌曲名称", text: $draftTitle)
         Button("保存") { _ = library.rename(song, to: draftTitle) }
