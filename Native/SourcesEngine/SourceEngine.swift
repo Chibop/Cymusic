@@ -50,7 +50,16 @@ struct SourceScript: Codable, Identifiable {
 }
 
 @MainActor final class SourceEngine: ObservableObject {
-    enum Quality: String, Codable, CaseIterable { case low = "128k", standard = "320k", lossless = "flac" }
+    enum Quality: String, Codable, CaseIterable {
+        case low = "128k", standard = "320k", lossless = "flac"
+        init(from decoder: Decoder) throws {
+            let container = try decoder.singleValueContainer()
+            guard let value = Self(rawValue: normalizedTier(try container.decode(String.self))) else {
+                throw DecodingError.dataCorruptedError(in: container, debugDescription: "Unknown quality tier")
+            }
+            self = value
+        }
+    }
     // Lanyue MIT: official standard-quality endpoints only. Never substitute another site.
     static let lanyue = SourceScript(id: "builtin.lanyue", name: "蓝悦（内置）", text: #"""
         function request(url) {
@@ -187,6 +196,7 @@ struct SourceScript: Codable, Identifiable {
         notice = nil
     }
 
+    @TaskLocal nonisolated static var transferTier: String?
     typealias Media = (url: URL, match: Song, source: String, quality: String?)
 
     func resolve(_ song: Song) async throws -> URL { try await resolveMedia(song).url }
@@ -249,6 +259,16 @@ struct SourceScript: Codable, Identifiable {
         let text = String(decoding: prefix, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
         guard !prefix.isEmpty, !text.hasPrefix("<"), !text.hasPrefix("{"), !text.hasPrefix("["),
               !mime.hasPrefix("text/") || text.hasPrefix("#EXTM3U") else { throw SourceFailure("链接未返回音频") }
+        if let tier = transferTier, tier == "flac" || tier == "flac24bit" {
+            // STREAMINFO is the mandatory first block of a native FLAC stream.
+            // Its packed source depth fits inside the bounded playback range probe.
+            guard prefix.count >= 42, prefix.starts(with: Data("fLaC".utf8)), prefix[4] & 0x7f == 0,
+                  prefix[5] == 0, prefix[6] == 0, prefix[7] == 34 else {
+                throw SourceFailure("播放地址未返回可验证的 FLAC 音频")
+            }
+            let bits = 1 + Int(prefix[20] & 1) * 16 + Int(prefix[21] >> 4)
+            guard tier != "flac24bit" || bits >= 24 else { throw SourceFailure("FLAC 位深与请求音质不符") }
+        }
         return url
     }
 
@@ -257,7 +277,8 @@ struct SourceScript: Codable, Identifiable {
                         accept: @escaping (URL) async throws -> URL) async throws -> Media {
         try Task.checkCancellation()
         let pin = song.searchScriptID
-        let requestedQuality = song.requestedQuality
+        let tier = tier.map(normalizedTier)
+        let requestedQuality = song.requestedQuality.map(normalizedTier)
         let native = ProviderSession.platform(song)
         if !manual && song.metadataProvider == LanyueCatalog.providerID && (pin == nil || requestedQuality == nil) {
             throw SourceFailure("请选择播放音源和音质")
@@ -310,7 +331,7 @@ struct SourceScript: Codable, Identifiable {
                         DownloadTrace.current?.note("取得地址，尝试下载")
                         try BulkHTTP.current?.check()
                         try Task.checkCancellation()
-                        let accepted = try await accept(url)
+                        let accepted = try await Self.$transferTier.withValue(level) { try await accept(url) }
                         try Task.checkCancellation()
                         if version == revision {
                             winners[platform] = item.id
@@ -370,7 +391,7 @@ struct SourceScript: Codable, Identifiable {
         }
         func run() async throws -> Media {
             if pin != nil {
-                if let result = try await attempt(song) { return result }
+                if let result = try await attempt(song, exact: tier) { return result }
                 throw last
             }
             if best {

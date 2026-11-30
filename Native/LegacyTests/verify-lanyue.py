@@ -17,7 +17,8 @@ class AudioCapture(BaseHTTPRequestHandler):
             body, mime = json.dumps(seen).encode(), 'application/json'
         else:
             seen.append(self.path)
-            body, mime = b'ID3' + bytes(125), 'audio/mpeg'
+            filename = 'tone24.flac' if '/flac/' in self.path else 'tone.mp3'
+            body, mime = (root / 'Fixtures' / filename).read_bytes(), 'application/octet-stream'
         self.send_response(200)
         self.send_header('Content-Type', mime)
         self.send_header('Content-Length', str(len(body)))

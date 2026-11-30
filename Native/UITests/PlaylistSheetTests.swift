@@ -2,6 +2,51 @@ import XCTest
 
 // Install the app, then run scripts/fixtures/playlist-sheet.py UDID on a disposable simulator.
 final class PlaylistSheetTests: XCTestCase {
+  func testOakShelfAndTrackActionOwners() throws {
+    continueAfterFailure = false
+    let app = XCUIApplication()
+    app.launch(); app.tabBars.buttons["资料库"].tap()
+    let flow = app.descendants(matching: .any)["library.coverflow"].firstMatch
+    XCTAssertTrue(flow.waitForExistence(timeout: 5), "Seed playlist-sheet.py first")
+    app.buttons["library.menu"].tap(); app.buttons["专辑列表"].tap()
+    let tile = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'library.oak.album.'")).firstMatch
+    XCTAssertTrue(tile.waitForExistence(timeout: 4)); tile.tap()
+    XCTAssertTrue(app.staticTexts["library.albumDetail"].exists)
+    let more = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'library.more.'")).firstMatch
+    func verifyRenameDialog() {
+      XCTAssertTrue(more.waitForExistence(timeout: 4)); more.tap()
+      for label in ["修改元数据", "修改名称", "添加到歌单", "删除缓存歌曲", "更换歌曲封面"] {
+        XCTAssertTrue(app.buttons[label].exists, label)
+      }
+      XCTAssertTrue(app.buttons["添加到收藏"].exists || app.buttons["取消收藏"].exists)
+      app.buttons["修改名称"].tap()
+      XCTAssertTrue(app.alerts.textFields.firstMatch.waitForExistence(timeout: 4)); app.alerts.buttons["取消"].tap()
+      XCTAssertTrue(more.exists)
+    }
+    verifyRenameDialog()
+    func openAction(_ label: String) { more.tap(); app.buttons[label].tap() }
+    for (label, destination) in [("修改元数据", "修改元数据"), ("更换歌曲封面", "歌曲封面")] {
+      openAction(label)
+      XCTAssertTrue(app.navigationBars[destination].waitForExistence(timeout: 4))
+      app.navigationBars[destination].buttons["取消"].tap()
+    }
+    more.tap()
+    let favorite = app.buttons["添加到收藏"].exists ? "添加到收藏" : "取消收藏"
+    app.buttons[favorite].tap(); openAction(favorite == "添加到收藏" ? "取消收藏" : "添加到收藏")
+    openAction("添加到歌单")
+    let playlist = "Shelf " + String(UUID().uuidString.prefix(6))
+    app.textFields.firstMatch.tap(); app.textFields.firstMatch.typeText(playlist)
+    app.buttons["创建并添加"].tap(); openAction("添加到歌单")
+    XCTAssertTrue(app.buttons[playlist].exists); XCTAssertFalse(app.buttons[playlist].isEnabled)
+    app.navigationBars.buttons["取消"].tap()
+    openAction("删除缓存歌曲"); XCTAssertTrue(app.alerts["删除缓存歌曲？"].exists)
+    app.alerts.buttons["取消"].tap(); XCTAssertTrue(more.exists)
+    app.buttons["关闭"].tap(); app.buttons["library.back"].tap()
+    XCTAssertTrue(flow.exists)
+    app.buttons["library.menu"].tap(); app.buttons["全部歌曲"].tap(); verifyRenameDialog()
+    app.buttons["library.toolbarMenu"].tap(); app.buttons["全部歌曲"].tap(); verifyRenameDialog()
+  }
+
   func testBatchSelectionAndArtworkSurviveRelaunch() throws {
     continueAfterFailure = false
     let app = XCUIApplication()

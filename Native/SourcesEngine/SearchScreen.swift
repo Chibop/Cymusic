@@ -3,7 +3,15 @@ import SwiftUI
 struct SearchScreen: View {
     @State private var useLanyue = false
     @State private var site = LanyueCatalog.kugou
-    @State private var query = ""
+    let appleOrigin: Song?
+    let didChooseDownload: (() -> Void)?
+    @State private var query: String
+
+    init(appleOrigin: Song? = nil, didChooseDownload: (() -> Void)? = nil) {
+        self.appleOrigin = appleOrigin
+        self.didChooseDownload = didChooseDownload
+        _query = State(initialValue: appleOrigin?.title ?? "")
+    }
     @State private var songs: [Song]?
     @State private var error: String?
     @State private var searchTask: Task<Void, Never>?
@@ -53,7 +61,7 @@ struct SearchScreen: View {
         }
         .navigationTitle("搜索")
         .navigationDestination(for: Song.self) { seed in
-            SearchSongDestination(seed: seed, route: destination)
+            SearchSongDestination(seed: seed, appleOrigin: appleOrigin, didChooseDownload: didChooseDownload, route: destination)
         }
     }
 
@@ -150,6 +158,8 @@ private struct SearchSongLabel: View {
 
 private struct SearchSongDestination: View {
     let seed: Song
+    let appleOrigin: Song?
+    let didChooseDownload: (() -> Void)?
     @ObservedObject var route: SongDestination
     @EnvironmentObject private var engine: SourceEngine
     @EnvironmentObject private var playback: Playback
@@ -220,7 +230,14 @@ private struct SearchSongDestination: View {
                     Label(current && playback.loading ? "取消试听" : current && playback.isPlaying ? "暂停" : "播放",
                           systemImage: current && playback.isPlaying ? "pause.fill" : "play.fill")
                 }.accessibilityIdentifier("search.play.\(site).\(level)")
-                if downloads.pending.contains(key) {
+                if let origin = appleOrigin {
+                    Button {
+                        downloads.enqueueManual(item, for: origin)
+                        didChooseDownload?()
+                    } label: { Label("下载", systemImage: "arrow.down.circle") }
+                        .disabled(downloads.isPending(origin) || downloads.localFile(origin) != nil)
+                        .accessibilityIdentifier("search.download.\(site).\(level)")
+                } else if downloads.pending.contains(key) {
                     if downloads.isPaused { Button("继续队列") { downloads.resume() } }
                     else if let value = downloads.progress(for: item) { ProgressView(value: value).frame(width: 56) }
                     else { ProgressView("等待下载") }

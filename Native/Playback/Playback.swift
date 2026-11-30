@@ -38,7 +38,14 @@ enum PlaybackMode: String, CaseIterable {
   @Published private(set) var sleepAfterTrack = false
   @Published var mode =
     PlaybackMode(rawValue: UserDefaults.standard.string(forKey: "playback.mode") ?? "") ?? .queue
-  { didSet { UserDefaults.standard.set(mode.rawValue, forKey: "playback.mode") } }
+  { didSet {
+    defaults.set(mode.rawValue, forKey: "playback.mode")
+    if oldValue != .shuffle && mode == .shuffle && queue.indices.contains(index) {
+      let remaining = queue.enumerated().compactMap { $0.offset == index ? nil : $0.element }
+      queue = [queue[index]] + groupedShuffle(remaining)
+      index = 0
+    }
+  } }
 
   @Published var preciseSeeking = UserDefaults.standard.bool(forKey: "playback.preciseSeeking") {
     didSet { UserDefaults.standard.set(preciseSeeking, forKey: "playback.preciseSeeking") }
@@ -69,7 +76,19 @@ enum PlaybackMode: String, CaseIterable {
     }
   }
   private let observers = Observers()
-  init() {
+  private let defaults: UserDefaults
+  private var counts: [String: Int]
+  private var countedGeneration: UUID?
+  private func countKey(_ song: Song) -> String { (song.platform ?? "") + "\u{0}" + song.id }
+  func playCount(for song: Song) -> Int { counts[countKey(song), default: 0] }
+  func groupedShuffle(_ songs: [Song]) -> [Song] {
+    let buckets = Dictionary(grouping: songs, by: playCount(for:))
+    return buckets.keys.sorted().flatMap { buckets[$0, default: []].shuffled() }
+  }
+  init(defaults: UserDefaults = .standard) {
+    self.defaults = defaults
+    counts = defaults.dictionary(forKey: "playback.counts") as? [String: Int] ?? [:]
+    mode = PlaybackMode(rawValue: defaults.string(forKey: "playback.mode") ?? "") ?? .queue
     observers.player = player
     observers.clock = player.addPeriodicTimeObserver(
       forInterval: CMTime(seconds: 0.075, preferredTimescale: 600), queue: .main
@@ -157,8 +176,13 @@ enum PlaybackMode: String, CaseIterable {
   }
   func play(_ songs: [Song], index: Int) {
     guard songs.indices.contains(index) else { return }
-    queue = songs
-    select(index)
+    if mode == .shuffle {
+      queue = [songs[index]] + groupedShuffle(songs.enumerated().compactMap { $0.offset == index ? nil : $0.element })
+      select(0)
+    } else {
+      queue = songs
+      select(index)
+    }
   }
   func select(_ i: Int) {
     guard queue.indices.contains(i) else { return }
@@ -282,8 +306,15 @@ enum PlaybackMode: String, CaseIterable {
     pause()
     errorMessage = error.map { L10n.message(for: $0) } ?? "音频无法播放，请检查音源后重试。"
   }
+  func recordPlaybackStart() {
+    guard let current, countedGeneration != generation else { return }
+    countedGeneration = generation
+    counts[countKey(current), default: 0] += 1
+    defaults.set(counts, forKey: "playback.counts")
+  }
   private func refresh() {
     let playing = wantsAudio && player.timeControlStatus == .playing
+    if playing { recordPlaybackStart() }
     if isPlaying != playing {
       isPlaying = playing
       nowPlaying()
@@ -341,8 +372,10 @@ enum PlaybackMode: String, CaseIterable {
   }
   func next() {
     guard !queue.isEmpty else { return }
-    let step = mode == .shuffle && queue.count > 1 ? Int.random(in: 1..<queue.count) : 1
-    select((index + step) % queue.count)
+    if mode == .shuffle && index == queue.count - 1 {
+      queue = groupedShuffle(queue)
+      select(0)
+    } else { select((index + 1) % queue.count) }
   }
   func previous() {
     guard !queue.isEmpty else { return }
@@ -369,7 +402,11 @@ enum PlaybackMode: String, CaseIterable {
       nowPlaying()
     }
   }
-  func enqueue(_ songs: [Song]) { queue.append(contentsOf: songs) }
+  func enqueue(_ songs: [Song]) {
+    if mode == .shuffle && queue.indices.contains(index) {
+      queue = Array(queue.prefix(index + 1)) + groupedShuffle(Array(queue.dropFirst(index + 1)) + songs)
+    } else { queue.append(contentsOf: songs) }
+  }
   func clear() {
     generation = UUID()
     loadTask?.cancel()

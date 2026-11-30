@@ -61,14 +61,14 @@ struct LibraryScreen: View {
   }
   @State private var albums: [ShelfAlbum] = []
   @State private var selected = 0
-  private enum Page: Hashable { case albums, tracks(ShelfCollection), playing }
+  private enum Page: Hashable { case albums, oak, tracks(ShelfCollection), playing }
   @State private var pages: [Page] = [.albums]
   private var page: Page { pages.last ?? .albums }
   private var collection: ShelfCollection {
     for entry in pages.reversed() {
       switch entry {
       case .tracks(let scope): return scope
-      case .albums: return .all
+      case .albums, .oak: return .all
       case .playing: continue
       }
     }
@@ -76,13 +76,14 @@ struct LibraryScreen: View {
   }
   @State private var sheetSelection = ShelfCollection.all
   @State private var detail: ShelfAlbum?
+  @State private var trackAction: TrackPresentation?
   @State private var drawerOpen = false
   @State private var librarySheet = false
   @State private var menuFocus = Page.albums
   @State private var songs: [Song] = []
   @State private var songIndex = 0
   private var menuPages: [Page] {
-    [.tracks(.favorites), .albums, .tracks(.all)] + library.playlists.map { .tracks(.playlist($0.id)) } + [.playing]
+    [.tracks(.favorites), .oak, .tracks(.all)] + library.playlists.map { .tracks(.playlist($0.id)) } + [.playing]
   }
   private var browsingSongs: Bool { if case .tracks = page { return true }; return false }
   private var hasQueue: Bool { !playback.queue.isEmpty && playback.current != nil }
@@ -119,7 +120,7 @@ struct LibraryScreen: View {
     }
   }
   private func setDrawer(_ open: Bool) {
-    if open { menuFocus = page }
+    if open { menuFocus = page == .albums ? .oak : page }
     withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.30)) { drawerOpen = open }
   }
   private func menu() { setDrawer(!drawerOpen) }
@@ -133,8 +134,9 @@ struct LibraryScreen: View {
     songIndex = previous.flatMap { id in songs.firstIndex { $0.id == id } } ?? 0
   }
   private func shuffle() {
-    let songs = collection.tracks(in: library).shuffled()
+    let songs = playback.groupedShuffle(collection.tracks(in: library))
     guard !songs.isEmpty else { return }
+    playback.mode = .shuffle
     playback.play(songs, index: 0)
     navigate(.playing)
   }
@@ -205,9 +207,10 @@ struct LibraryScreen: View {
         return false
       }
       if case .playlist(let id) = sheetSelection, !ids.contains(id) { sheetSelection = .all }
-      if !menuPages.contains(menuFocus) { menuFocus = page }
+      if !menuPages.contains(menuFocus) { menuFocus = page == .albums ? .oak : page }
     }
     .onAppear { refreshShelf() }
+    .modifier(TrackPresenter(selection: $trackAction))
     .task { await library.indexLocalFiles() }
     .onChange(of: scenePhase) { if $0 == .active { Task { await library.indexLocalFiles() } } }
     .sheet(item: $detail) { album in
@@ -277,7 +280,7 @@ struct LibraryScreen: View {
   private func menuRow(_ row: Page) -> some View {
     let label: (String, String)
     switch row {
-    case .albums: label = ("专辑列表", "square.stack")
+    case .albums, .oak: label = ("专辑列表", "square.stack")
     case .playing: label = ("正在播放", "play.circle")
     case .tracks(.favorites): label = ("我喜欢的", "heart")
     case .tracks(.all): label = ("全部歌曲", "music.note.list")
@@ -298,9 +301,12 @@ struct LibraryScreen: View {
   }
   private var landscapeDisplay: some View {
     VStack(spacing: 0) {
-      if count > 0 {
+      if page == .oak {
+        oakWall
+      } else if count > 0 {
         shelf(activate: playPause)
         caption
+        focusedTrackActions
       } else {
         Spacer()
         Text("No songs yet").font(.headline)
@@ -332,6 +338,12 @@ struct LibraryScreen: View {
       }.accessibilityIdentifier("library.coverflow")
   }
 
+  @ViewBuilder private var focusedTrackActions: some View {
+    if browsingSongs, let song = focusedSong {
+      TrackActions(song: song, selection: $trackAction)
+    }
+  }
+
   private var caption: some View {
     ShelfCaption(raw: inQueue ? playback.current?.lyrics : nil, elapsed: playback.elapsed) {
       VStack(spacing: 2) {
@@ -361,6 +373,7 @@ struct LibraryScreen: View {
         if case .tracks(let scope) = page {
           Text(scope.title(in: library)).bold().accessibilityIdentifier("library.trackScope")
           Spacer()
+          focusedTrackActions
         } else {
           Text(inQueue ? String(localized: "Now Playing") : "专辑列表").fontWeight(
             .bold)
@@ -369,10 +382,12 @@ struct LibraryScreen: View {
         }
         Text(count == 0 ? "—" : "\(focus + 1) / \(count)").monospacedDigit()
       }
-      .font(.caption).foregroundStyle(.primary).padding(.horizontal, 12).frame(height: pages.count > 1 ? 36 : 27)
+      .font(.caption).foregroundStyle(.primary).padding(.horizontal, 12).frame(height: browsingSongs ? 44 : pages.count > 1 ? 36 : 27)
       .background(.regularMaterial)
       .overlay(alignment: .bottom) { Divider() }
-      if count > 0 {
+      if page == .oak {
+        oakWall
+      } else if count > 0 {
         shelf(activate: center)
         caption.frame(minHeight: min(108, height * 0.26)).layoutPriority(1)
       } else {
@@ -387,7 +402,73 @@ struct LibraryScreen: View {
     ).accessibilityHidden(drawerOpen).overlay(alignment: .leading) { collectionOverlay }
       .clipShape(RoundedRectangle(cornerRadius: 5)).padding(6)
       .background(RoundedRectangle(cornerRadius: 10).fill(Color(white: 0.14))).overlay(
-        RoundedRectangle(cornerRadius: 10).stroke(.white.opacity(0.7), lineWidth: 1))
+        RoundedRectangle(cornerRadius: 10).stroke(.white.opacity(0.7), lineWidth: 1).allowsHitTesting(false))
+  }
+
+  private var oakWall: some View {
+    OakAlbumWall(albums: albums, focus: selected) { index in
+      selected = index
+      detail = albums[index]
+    }
+  }
+}
+
+private enum OakShelfLayout {
+  static func columns(for width: CGFloat) -> Int { width <= 480 ? 2 : width <= 700 ? 3 : 4 }
+  static func bays(count: Int, columns: Int) -> [Range<Int>] {
+    stride(from: 0, to: count, by: columns).map { $0..<min($0 + columns, count) }
+  }
+}
+
+private struct OakAlbumWall: View {
+  let albums: [ShelfAlbum], focus: Int
+  let open: (Int) -> Void
+  private let darkOak = Color(red: 0.45, green: 0.30, blue: 0.20)
+  private let oak = Color(red: 0.78, green: 0.63, blue: 0.48)
+  private var grain: some View {
+    Canvas { context, size in
+      for i in stride(from: 0, to: Int(size.height), by: 4) {
+        let y = CGFloat(i), bend = CGFloat(sin(Double(i) * 0.37)) * 5
+        var path = Path(); path.move(to: CGPoint(x: 0, y: y))
+        path.addQuadCurve(to: CGPoint(x: size.width, y: y + bend), control: CGPoint(x: size.width * 0.52, y: y - bend))
+        context.stroke(path, with: .color(darkOak.opacity(0.22)), lineWidth: 1)
+      }
+    }
+  }
+  var body: some View {
+    GeometryReader { geometry in
+      let columns = OakShelfLayout.columns(for: geometry.size.width)
+      ScrollViewReader { proxy in
+        ScrollView {
+          LazyVStack(spacing: 0) {
+            if albums.isEmpty { Text("No songs yet").padding() }
+            ForEach(OakShelfLayout.bays(count: albums.count, columns: columns), id: \.lowerBound) { bay in
+              HStack(alignment: .bottom, spacing: 16) {
+                ForEach(bay, id: \.self) { index in
+                  let album = albums[index]
+                  Button { open(index) } label: {
+                    VStack(spacing: 7) {
+                      Jacket(art: album.art, title: album.title).aspectRatio(1, contentMode: .fit)
+                        .clipShape(RoundedRectangle(cornerRadius: 2))
+                        .overlay { if index == focus { RoundedRectangle(cornerRadius: 2).strokeBorder(.white.opacity(0.8), lineWidth: 2).allowsHitTesting(false) } }
+                        .shadow(color: .black.opacity(0.5), radius: 3, x: 2, y: 3)
+                      Text(verbatim: album.title).font(.caption.bold()).lineLimit(1).padding(.horizontal, 6)
+                        .foregroundStyle(.black).background(Color(red: 0.92, green: 0.87, blue: 0.75), in: RoundedRectangle(cornerRadius: 2))
+                    }.frame(maxWidth: .infinity).contentShape(Rectangle())
+                  }.buttonStyle(.plain).accessibilityLabel(Text(verbatim: album.title + "，" + album.artist))
+                    .accessibilityAddTraits(index == focus ? .isSelected : [])
+                    .accessibilityIdentifier("library.oak.album." + album.tracks[0].id)
+                }
+                ForEach(0..<(columns - bay.count), id: \.self) { _ in Color.clear.frame(maxWidth: .infinity, maxHeight: 1) }
+              }.padding(.horizontal, 16).padding(.top, 20).padding(.bottom, 6)
+                .background(alignment: .bottom) {
+                  LinearGradient(colors: [oak, .white.opacity(0.5), oak, darkOak], startPoint: .top, endPoint: .bottom).frame(height: 29)
+                }.background { grain.background(oak) }.id(bay.lowerBound)
+            }
+          }.padding(5).background(darkOak)
+        }.onChange(of: focus) { index in proxy.scrollTo(index / columns * columns) }
+      }.background(darkOak)
+    }
   }
 }
 
@@ -637,9 +718,10 @@ private struct ClickWheel: View {
 private struct AlbumDetail: View {
   @Environment(\.dismiss) private var dismiss
   @EnvironmentObject private var library: Library
+  @EnvironmentObject private var playback: Playback
   let album: ShelfAlbum
   let play: ([Song], Int) -> Void
-  @State private var removing: Song?
+  @State private var trackAction: TrackPresentation?
   @EnvironmentObject private var downloads: DownloadCenter
   @State private var catalog: [Song] = []
   @State private var loadingCatalog = false
@@ -680,7 +762,8 @@ private struct AlbumDetail: View {
             Label("播放", systemImage: "play.fill").frame(maxWidth: .infinity, minHeight: 32)
           }
           Button {
-            play(tracks.shuffled(), 0)
+            playback.mode = .shuffle
+            play(playback.groupedShuffle(tracks), 0)
           } label: {
             Label("随机播放", systemImage: "shuffle").frame(maxWidth: .infinity, minHeight: 32)
           }
@@ -691,37 +774,33 @@ private struct AlbumDetail: View {
           let song = row.song
           Divider()
           if row.owned {
-            Button {
-              if let index = tracks.firstIndex(where: { $0.id == song.id }) { play(tracks, index) }
-            } label: {
-              HStack(spacing: 12) {
-                Text(
-                  "\(library.trackOrder(song).1 == Int.max ? (row.number ?? i+1) : library.trackOrder(song).1)"
-                )
-                .font(.subheadline.monospacedDigit()).foregroundStyle(.secondary).frame(
-                  minWidth: 20)
-                VStack(alignment: .leading, spacing: 3) {
-                  Text(verbatim: library.displayTitle(for: song)).font(.body)
-                  if let q = song.quality {
-                    Label(L10n.quality(q), systemImage: "waveform").font(.caption2).foregroundStyle(.secondary)
+            HStack(spacing: 0) {
+              Button {
+                if let index = tracks.firstIndex(where: { $0.id == song.id }) { play(tracks, index) }
+              } label: {
+                HStack(spacing: 12) {
+                  Text(
+                    "\(library.trackOrder(song).1 == Int.max ? (row.number ?? i+1) : library.trackOrder(song).1)"
+                  )
+                  .font(.subheadline.monospacedDigit()).foregroundStyle(.secondary).frame(
+                    minWidth: 20)
+                  VStack(alignment: .leading, spacing: 3) {
+                    Text(verbatim: library.displayTitle(for: song)).font(.body)
+                    if let q = song.quality {
+                      Label(L10n.quality(q), systemImage: "waveform").font(.caption2).foregroundStyle(.secondary)
+                    }
                   }
-                }
-                Spacer()
-                if let t = song.duration, t.isFinite, t >= 0 {
-                  Text(String(format: "%d:%02d", Int(t) / 60, Int(t) % 60)).font(
-                    .caption.monospacedDigit()
-                  ).foregroundStyle(.secondary)
-                }
-              }.padding(.vertical, 5).frame(minHeight: 42).contentShape(Rectangle())
-            }.buttonStyle(.plain).contextMenu {
-              Button(library.isFavorite(song) ? "取消收藏" : "添加到收藏") {
-                library.favorite(song)
+                  Spacer()
+                  if let t = song.duration, t.isFinite, t >= 0 {
+                    Text(String(format: "%d:%02d", Int(t) / 60, Int(t) % 60)).font(
+                      .caption.monospacedDigit()
+                    ).foregroundStyle(.secondary)
+                  }
+                }.padding(.vertical, 5).frame(minHeight: 42).contentShape(Rectangle())
+              }.buttonStyle(.plain).contextMenu {
+                TrackCommands(song: song, selection: $trackAction)
               }
-              Button("Delete cached track", role: .destructive) { removing = song }
-              Button("Replace song artwork") { artwork = ArtworkSelection(song, album: false) }
-              ForEach(library.playlists) { list in
-                Button(list.name) { library.add(song, to: list.id) }
-              }
+              TrackActions(song: song, selection: $trackAction)
             }
           } else {
             missingRow(song, number: row.number ?? i + 1)
@@ -729,7 +808,7 @@ private struct AlbumDetail: View {
         }
       }.padding(.horizontal, 20).padding(.bottom, 28).frame(maxWidth: 640).frame(
         maxWidth: .infinity)
-    }.modifier(CacheRemoval(song: $removing)).toolbar {
+    }.modifier(TrackPresenter(selection: $trackAction)).toolbar {
       if let seed = tracks.first {
         ToolbarItem(placement: .navigationBarLeading) {
           Menu {
@@ -812,18 +891,108 @@ private struct ArtworkSelection: Identifiable {
   }
 }
 
-private struct CacheRemoval: ViewModifier {
+// The rows request an action; their owning screen hosts every presentation.
+private enum TrackPresentation: Identifiable {
+  case metadata(Song), rename(Song), playlist(Song), artwork(Song), remove(Song)
+  var id: String {
+    switch self {
+    case .metadata(let s): return "metadata:" + s.id
+    case .rename(let s): return "rename:" + s.id
+    case .playlist(let s): return "playlist:" + s.id
+    case .artwork(let s): return "artwork:" + s.id
+    case .remove(let s): return "remove:" + s.id
+    }
+  }
+}
+
+private struct TrackCommands: View {
   @EnvironmentObject private var library: Library
-  @Binding var song: Song?
+  let song: Song
+  @Binding var selection: TrackPresentation?
+  var playlistID: UUID? = nil
+  var body: some View {
+    Button("修改元数据") { selection = .metadata(song) }
+    Button("修改名称") { selection = .rename(song) }
+    Button(library.isFavorite(song) ? "取消收藏" : "添加到收藏") { library.favorite(song) }
+    Button("Add to playlist") { selection = .playlist(song) }
+    Button("Replace song artwork") { selection = .artwork(song) }
+    Button("Delete cached track", role: .destructive) { selection = .remove(song) }
+    if let playlistID {
+      Button("Remove from playlist", role: .destructive) { library.remove(song, from: playlistID) }
+    }
+  }
+}
+
+private struct TrackActions: View {
+  @EnvironmentObject private var library: Library
+  let song: Song
+  @Binding var selection: TrackPresentation?
+  var playlistID: UUID? = nil
+  var body: some View {
+    Menu {
+      TrackCommands(song: song, selection: $selection, playlistID: playlistID)
+    } label: {
+      Image(systemName: "ellipsis.circle").font(.body).frame(width: 44, height: 44).contentShape(Rectangle())
+    }.buttonStyle(.borderless).fixedSize()
+      .accessibilityLabel("Actions for \(library.displayTitle(for: song))")
+      .accessibilityIdentifier("library.more." + song.id)
+  }
+}
+
+private struct TrackPresenter: ViewModifier {
+  @EnvironmentObject private var library: Library
+  @Binding var selection: TrackPresentation?
+  @State private var title = ""
+  private var rename: Song? { if case .rename(let song) = selection { return song }; return nil }
+  private var remove: Song? { if case .remove(let song) = selection { return song }; return nil }
   func body(content: Content) -> some View {
-    content.alert(
-      "Delete cached track?",
-      isPresented: Binding(get: { song != nil }, set: { if !$0 { song = nil } }), presenting: song
-    ) { track in
-      Button("Delete", role: .destructive) { library.removeCachedTrack(track) }
-      Button("Cancel", role: .cancel) {}
-    } message: { track in
-      Text(verbatim: library.displayTitle(for: track))
+    content
+      .onChange(of: rename?.id) { _ in if let rename { title = library.displayTitle(for: rename) } }
+      .alert("修改名称", isPresented: Binding(get: { rename != nil }, set: { if !$0, rename != nil { selection = nil } }), presenting: rename) { song in
+        TextField("歌曲名称", text: $title)
+        Button("保存") { _ = library.rename(song, to: title) }.disabled(title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+        Button("取消", role: .cancel) {}
+      }
+      .alert("Delete cached track?", isPresented: Binding(get: { remove != nil }, set: { if !$0, remove != nil { selection = nil } }), presenting: remove) { song in
+        Button("Delete", role: .destructive) { library.removeCachedTrack(song) }
+        Button("Cancel", role: .cancel) {}
+      } message: { song in Text(verbatim: library.displayTitle(for: song)) }
+      .sheet(item: Binding(get: { rename == nil && remove == nil ? selection : nil }, set: { value in if rename == nil && remove == nil { selection = value } })) { action in
+        switch action {
+        case .metadata(let song): MetadataEditor(song: song)
+        case .artwork(let song): ArtworkPickerSheet(seed: song, albumMode: false)
+        case .playlist(let song): TrackPlaylistPicker(song: song)
+        case .rename, .remove: EmptyView()
+        }
+      }
+  }
+}
+
+private struct TrackPlaylistPicker: View {
+  @EnvironmentObject private var library: Library
+  @Environment(\.dismiss) private var dismiss
+  let song: Song
+  @State private var name = ""
+  var body: some View {
+    NavigationStack {
+      List {
+        Section("Playlists") {
+          ForEach(library.playlists) { list in
+            Button { if library.add([song], to: list.id) { dismiss() } } label: {
+              HStack { Text(verbatim: list.name); Spacer(); if list.songIDs.contains(song.id) { Image(systemName: "checkmark") } }
+            }.disabled(list.songIDs.contains(song.id))
+          }
+        }
+        Section("New playlist") {
+          TextField("Playlist name", text: $name)
+          Button("创建并添加") {
+            let title = name.trimmingCharacters(in: .whitespacesAndNewlines)
+            library.createPlaylist(title)
+            if let list = library.playlists.first(where: { $0.name == title }), library.add([song], to: list.id) { dismiss() }
+          }.disabled(name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || library.playlists.contains { $0.name.localizedCaseInsensitiveCompare(name.trimmingCharacters(in: .whitespacesAndNewlines)) == .orderedSame })
+        }
+      }.navigationTitle("Add to playlist").navigationBarTitleDisplayMode(.inline)
+        .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } } }
     }
   }
 }
@@ -835,8 +1004,7 @@ private struct CollectionsView: View {
   let play: ([Song], Int) -> Void
   @State private var namingPlaylist = false
   @State private var name = ""
-  @State private var removing: Song?
-  @State private var editingMetadata: Song?
+  @State private var trackAction: TrackPresentation?
   var body: some View {
     List {
       row(.favorites, icon: "heart")
@@ -866,14 +1034,12 @@ private struct CollectionsView: View {
         }
       }
       Section(selection.title(in: library)) {
-        LibraryTracks(editingMetadata: $editingMetadata,
-          queue: selection.tracks(in: library), playlist: playlistID, play: play, sheetStyle: true,
-          removing: $removing)
+        LibraryTracks(trackAction: $trackAction,
+          queue: selection.tracks(in: library), playlist: playlistID, play: play, sheetStyle: true)
       }
     }.navigationTitle("Library").toolbar {
       ToolbarItem(placement: .confirmationAction) { Button("完成") { dismiss() } }
-    }.modifier(CacheRemoval(song: $removing))
-      .sheet(item: $editingMetadata) { MetadataEditor(song: $0) }
+    }.modifier(TrackPresenter(selection: $trackAction))
       .alert("New playlist", isPresented: $namingPlaylist) {
         TextField("Playlist name", text: $name)
         Button("Create") { library.createPlaylist(name) }
@@ -902,8 +1068,7 @@ private struct SheetPlaylistDetail: View {
   let playlistID: UUID
   let play: ([Song], Int) -> Void
   @State private var adding = false
-  @State private var removing: Song?
-  @State private var editingMetadata: Song?
+  @State private var trackAction: TrackPresentation?
 
   var body: some View {
     let selection = ShelfCollection.playlist(playlistID)
@@ -914,7 +1079,7 @@ private struct SheetPlaylistDetail: View {
         Text(verbatim: selection.title(in: library)).font(.title2.bold())
         Text("\(tracks.count) 首歌曲").font(.subheadline).foregroundStyle(.secondary)
       }.frame(maxWidth: .infinity).padding(.vertical).listRowSeparator(.hidden)
-      LibraryTracks(editingMetadata: $editingMetadata, queue: tracks, playlist: playlistID, play: play, sheetStyle: true, removing: $removing)
+      LibraryTracks(trackAction: $trackAction, queue: tracks, playlist: playlistID, play: play, sheetStyle: true)
     }.listStyle(.plain).navigationBarTitleDisplayMode(.inline)
       .toolbar {
         ToolbarItem(placement: .navigationBarLeading) {
@@ -922,46 +1087,17 @@ private struct SheetPlaylistDetail: View {
             .accessibilityIdentifier("playlist.addSongs")
         }
       }.sheet(isPresented: $adding) { PlaylistSongPicker(playlistID: playlistID) }
-      .modifier(CacheRemoval(song: $removing))
-      .sheet(item: $editingMetadata) { MetadataEditor(song: $0) }
+      .modifier(TrackPresenter(selection: $trackAction))
   }
-}
-
-private struct CollectionTracksView: View {
-  @EnvironmentObject var library: Library
-  let selection: ShelfCollection
-  let play: ([Song], Int) -> Void
-  @State private var removing: Song?
-  @State private var editingMetadata: Song?
-  var body: some View {
-    List {
-      let tracks = selection.tracks(in: library)
-
-      LibraryTracks(editingMetadata: $editingMetadata,
-          queue: tracks, playlist: playlistID, play: play,
-          removing: $removing)
-    }.listStyle(.plain).modifier(CacheRemoval(song: $removing))
-      .sheet(item: $editingMetadata) { MetadataEditor(song: $0) }
-
-  }
-  private var playlistID: UUID? {
-    if case .playlist(let id) = selection { return id }
-    return nil
-  }
-
 }
 
 private struct LibraryTracks: View {
   @EnvironmentObject var library: Library
-  @State private var artwork: Song?
-  @Binding var editingMetadata: Song?
-  @State private var renaming: Song?
-  @State private var draftTitle = ""
+  @Binding var trackAction: TrackPresentation?
   let queue: [Song]
   let playlist: UUID?
   let play: ([Song], Int) -> Void
   var sheetStyle = false
-  @Binding var removing: Song?
 
   var body: some View {
     if queue.isEmpty { Text("暂无歌曲").foregroundStyle(.secondary) }
@@ -988,42 +1124,8 @@ private struct LibraryTracks: View {
             }
           }.frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
         }.buttonStyle(.plain).accessibilityIdentifier("library.track." + song.id)
-        Menu {
-          Button("修改元数据") { editingMetadata = song }
-          Button("修改名称") {
-            draftTitle = title
-            renaming = song
-          }
-          Button(library.isFavorite(song) ? "取消收藏" : "添加到收藏") {
-            library.favorite(song)
-          }
-          if !library.playlists.isEmpty {
-            Menu("Add to playlist") {
-              ForEach(library.playlists) { item in
-                Button(item.name) { library.add(song, to: item.id) }.disabled(
-                  item.songIDs.contains(song.id))
-              }
-            }
-          }
-          Button("Delete cached track", role: .destructive) { removing = song }
-          Button("Replace song artwork") { artwork = song }
-          if let playlist {
-            Button("Remove from playlist", role: .destructive) {
-              library.remove(song, from: playlist)
-            }
-          }
-        } label: {
-          Image(systemName: "ellipsis.circle").padding(6)
-        }
-        .accessibilityLabel("Actions for \(title)")
-        .accessibilityIdentifier("library.more." + song.id)
+        TrackActions(song: song, selection: $trackAction, playlistID: playlist)
       }
-    }.sheet(item: $artwork) { ArtworkPickerSheet(seed: $0, albumMode: false) }
-      .alert("修改名称", isPresented: Binding(get: { renaming != nil }, set: { if !$0 { renaming = nil } }), presenting: renaming) { song in
-        TextField("歌曲名称", text: $draftTitle)
-        Button("保存") { _ = library.rename(song, to: draftTitle) }
-          .disabled(draftTitle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-        Button("取消", role: .cancel) {}
-      }
+    }
   }
 }

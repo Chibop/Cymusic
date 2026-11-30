@@ -16,7 +16,7 @@ import UniformTypeIdentifiers
         }
         playback.resolveMedia = { try await engine.resolveMedia($0) }
         playback.downloadFromPool = { song in
-            let media = try await engine.downloadMedia(song) { try await PlaybackFiles.save(song, source: $0) }
+            let media = try await engine.downloadMedia(song) { try await PlaybackFiles.save(song, source: $0, tier: SourceEngine.transferTier) }
             return (media.url, media.source)
         }
         playback.cached = { library.registerCache($0, $1) }

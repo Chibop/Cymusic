@@ -76,7 +76,7 @@ import MediaPlayer
     @State private var batch: [Song] = []
 
     private func enqueue(_ songs: [Song]) {
-        batch = batch.filter { downloads.pending.contains(.init($0)) }
+        batch = batch.filter { downloads.isPending($0) }
         let existing = Set(batch.map(DownloadCenter.Key.init))
         batch += songs.filter { !existing.contains(.init($0)) }
         downloads.enqueueApple(songs)
@@ -86,7 +86,7 @@ import MediaPlayer
         let rows = tracks.filter { track in
             (files[track.id] != nil) == downloaded && (query.isEmpty || track.title.localizedCaseInsensitiveContains(query) || track.artist.localizedCaseInsensitiveContains(query))
         }
-        let eligible = rows.filter { $0.canMatch && !downloads.pending.contains(.init($0.song)) }
+        let eligible = rows.filter { $0.canMatch && !downloads.isPending($0.song) }
         let routesEnabled = downloads.appleDownloadRoutes?.values.contains(where: { !$0.isEmpty }) ?? true
         List {
             Picker(zh ? "下载状态" : "Download status", selection: $downloaded) {
@@ -102,7 +102,7 @@ import MediaPlayer
             if rows.isEmpty { Text(zh ? "没有符合条件的歌曲" : "No matching songs").foregroundStyle(.secondary) }
             ForEach(rows) { track in
                 let song = track.song, key = DownloadCenter.Key(song)
-                let file = files[track.id], pending = downloads.pending.contains(key)
+                let file = files[track.id], pending = downloads.isPending(song)
                 HStack {
                     VStack(alignment: .leading, spacing: 4) {
                         Text(verbatim: track.title.isEmpty ? (zh ? "未知歌曲" : "Untitled track") : track.title).font(.headline)
@@ -115,8 +115,9 @@ import MediaPlayer
                     }.font(.caption)
                     Spacer()
                     if file == nil && !pending && (downloads.failures[key] != nil || !track.canMatch) {
-                        Button { manual = song } label: { Image(systemName: "exclamationmark.circle").foregroundStyle(.orange).frame(width: 44, height: 44) }
-                            .buttonStyle(.borderless).accessibilityLabel("人工匹配 " + track.title)
+                        Button { manual = song } label: { Image(systemName: "magnifyingglass").foregroundStyle(.tint).frame(width: 44, height: 44) }
+                            .buttonStyle(.borderless).accessibilityLabel((zh ? "搜索 " : "Search ") + track.title)
+                            .accessibilityIdentifier("apple.songs.search.\(track.id)")
                     }
                     if file == nil && !pending && track.canMatch {
                         Button { enqueue([song]) } label: { Image(systemName: "arrow.down.circle").frame(width: 44, height: 44) }
@@ -131,7 +132,7 @@ import MediaPlayer
             }
             .sheet(item: $manual) { AppleManualMatch(song: $0) }
             .sheet(isPresented: $settings) { AppleRouteSettings(zh: zh) }
-            .task(id: library.shelfRevision) {
+            .task(id: [library.shelfRevision, downloads.manualRevision]) {
                 var next = [String: URL]()
                 for (index, track) in tracks.enumerated() {
                     if index.isMultiple(of: 32) {
@@ -143,12 +144,12 @@ import MediaPlayer
                 files = next
             }
             .onAppear {
-                if batch.isEmpty { batch = tracks.map(\.song).filter { downloads.pending.contains(.init($0)) } }
+                if batch.isEmpty { batch = tracks.map(\.song).filter { downloads.isPending($0) } }
             }
     }
 
     @ViewBuilder private var batchProgress: some View {
-        let remaining = batch.filter { downloads.pending.contains(.init($0)) }
+        let remaining = batch.filter { downloads.isPending($0) }
         if !remaining.isEmpty {
             let finished = batch.count - remaining.count
             let fractions = remaining.compactMap { downloads.progress(for: $0) }

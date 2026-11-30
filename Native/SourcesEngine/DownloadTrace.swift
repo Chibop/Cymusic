@@ -13,7 +13,7 @@ final class DownloadTrace: @unchecked Sendable {
     }
     func snapshot() -> [String] { lock.lock(); defer { lock.unlock() }; return events }
     static func site(_ value: String) -> String { ["kg","kw","mg","wy","tx","apple","apple-library","local"].contains(value) ? value : "其他" }
-    static func tier(_ value: String?) -> String { ["128k","320k","flac","flac24bit"].contains(value ?? "") ? value! : "自动" }
+    static func tier(_ value: String?) -> String { value.map(normalizedTier).flatMap { ["128k","320k","flac","flac24bit"].contains($0) ? $0 : nil } ?? "自动" }
     static func reason(_ error: Error) -> String {
         let e = error as NSError
         if e.domain == NSURLErrorDomain { return "网络错误 \(e.code)" }

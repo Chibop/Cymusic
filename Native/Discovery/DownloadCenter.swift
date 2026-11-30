@@ -1,7 +1,6 @@
 import Foundation
 import Combine
 import AVFoundation
-import UniformTypeIdentifiers
 
 /// URLSession's async download convenience can coalesce delegate updates. Own the
 /// download task so byte counts and the temporary file come from the same GET.
@@ -49,18 +48,21 @@ private final class TransferObserver: NSObject, URLSessionDownloadDelegate, @unc
         let id: String
         let quality: String?
         let script: String?
-        init(_ song: Song) { platform = song.platform; id = song.id; quality = song.requestedQuality; script = quality == nil ? nil : song.searchScriptID }
+        init(appleID: String) { platform = "apple-library"; id = appleID; quality = nil; script = nil }
+        init(_ song: Song) { platform = song.platform; id = song.id; quality = song.requestedQuality.map(normalizedTier); script = quality == nil ? nil : song.searchScriptID }
     }
     private struct Job: Codable {
         let song: Song
         let best: Bool
         var routes: [String: Set<String>]?
         var tier: String?
+        var appleOrigins: Set<String>?
         var candidate: Song?
         var retries = 0
     }
     private struct State: Codable {
         var jobs = [Job]()
+        var manualExactIDs: [String: String]?
         var paused = false
         var after: Date?
         var appleDownloadRoutes: [String: Set<String>]?
@@ -74,6 +76,9 @@ private final class TransferObserver: NSObject, URLSessionDownloadDelegate, @unc
         let title, artist: String
         init(_ song: Song) { title = song.title.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(); artist = song.artist.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }
     }
+    private var byLocalID = [String: Song]()
+    @Published private(set) var manualRevision: UInt = 0
+    @Published private var pendingOrigins = [String: Key]()
     private var byID = [Key: Song]()
     private var byRecording = [Recording: [Song]]()
     private var observation: AnyCancellable?
@@ -97,8 +102,9 @@ private final class TransferObserver: NSObject, URLSessionDownloadDelegate, @unc
         state.appleDownloadRoutes = value
         persist()
     }
-    @Published private(set) var appleQuality = UserDefaults.standard.string(forKey: "downloads.appleQuality") ?? "flac"
+    @Published private(set) var appleQuality = UserDefaults.standard.string(forKey: "downloads.appleQuality").map(normalizedTier) ?? "flac"
     func setAppleQuality(_ quality: String) {
+        let quality = normalizedTier(quality)
         guard (["best"] + ProviderSession.bestLevels).contains(quality) else { return }
         appleQuality = quality
         UserDefaults.standard.set(quality, forKey: "downloads.appleQuality")
@@ -106,8 +112,32 @@ private final class TransferObserver: NSObject, URLSessionDownloadDelegate, @unc
     func enqueueApple(_ songs: [Song], candidate: Song? = nil) {
         append(songs, best: true, routes: appleDownloadRoutes, tier: appleQuality == "best" ? nil : appleQuality, candidate: candidate)
     }
+    func enqueueManual(_ selected: Song, for origin: Song) {
+        guard origin.platform == "apple-library", selected.requestedQuality != nil, selected.searchScriptID != nil,
+              !isPending(origin), localFile(origin) == nil else { return }
+        let key = Key(selected)
+        failures[Key(origin)] = nil
+        if indexed(selected) != nil {
+            associate([origin.id], with: selected); persist(); return
+        }
+        if !pending.contains(key) { append([selected], best: false) }
+        guard let i = state.jobs.firstIndex(where: { Key($0.song) == key }) else { return }
+        state.jobs[i].appleOrigins = (state.jobs[i].appleOrigins ?? []).union([origin.id])
+        pendingOrigins[origin.id] = key
+        persist()
+    }
+    private func associate(_ ids: Set<String>, with selected: Song) {
+        if state.manualExactIDs == nil { state.manualExactIDs = [:] }
+        for id in ids { state.manualExactIDs?[id] = exactID(selected) }
+        manualRevision &+= 1
+    }
+    private func transferKey(for song: Song) -> Key {
+        if song.platform == "apple-library", let key = pendingOrigins[song.id] { return key }
+        return Key(song)
+    }
+    func isPending(_ song: Song) -> Bool { pending.contains(transferKey(for: song)) }
     func progress(for song: Song) -> Double? {
-        guard activeKey == Key(song), let expectedBytes, expectedBytes > 0 else { return nil }
+        guard activeKey == transferKey(for: song), let expectedBytes, expectedBytes > 0 else { return nil }
         return min(1, Double(receivedBytes) / Double(expectedBytes))
     }
 
@@ -118,10 +148,12 @@ private final class TransferObserver: NSObject, URLSessionDownloadDelegate, @unc
         catch let e as CocoaError where e.code == .fileReadNoSuchFile { }
         catch { library.message = L10n.message(for: error) }
         pending = Set(state.jobs.map { Key($0.song) }); total = state.batchTotal ?? state.jobs.count
+        for job in state.jobs { for id in job.appleOrigins ?? [] { pendingOrigins[id] = Key(job.song) } }
         completed = state.completed ?? 0
         appleDownloadRoutes = state.appleDownloadRoutes
         isPaused = state.paused; retryAfter = state.after
         observation = library.$localSongs.sink { [weak self] songs in
+            self?.byLocalID = Dictionary(songs.map { ($0.id, $0) }, uniquingKeysWith: { lhs, _ in lhs })
             self?.byID = Dictionary(songs.map { (Key($0), $0) }, uniquingKeysWith: { lhs, _ in lhs })
             self?.byRecording = Dictionary(grouping: songs, by: Recording.init)
         }
@@ -136,13 +168,14 @@ private final class TransferObserver: NSObject, URLSessionDownloadDelegate, @unc
     }
     private func valid(_ file: URL?) -> URL? {
         guard let file, file.isFileURL,
-              (try? file.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true else { return nil }
+              (try? FileManager.default.attributesOfItem(atPath: file.path)[.type] as? FileAttributeType) == .typeRegular else { return nil }
         return file
     }
+    private func exactID(_ song: Song) -> String { "exact:" + PlaybackFiles.folder(song).lastPathComponent }
     private func indexed(_ song: Song) -> URL? {
+        if song.platform == "apple-library", let id = state.manualExactIDs?[song.id], let file = valid(byLocalID[id]?.url) { return file }
         if song.requestedQuality != nil {
-            let key = "exact:" + PlaybackFiles.folder(song).lastPathComponent
-            return valid(library.localSongs.first { $0.id == key }?.url)
+            return Self.checkedCache(valid(byLocalID[exactID(song)]?.url), tier: song.requestedQuality)
         }
         return valid(byID[Key(song)]?.url)
     }
@@ -158,10 +191,10 @@ private final class TransferObserver: NSObject, URLSessionDownloadDelegate, @unc
     private func append(_ songs: [Song], best: Bool, routes: [String: Set<String>]? = nil, tier: String? = nil, candidate: Song? = nil) {
         var added = 0
         let fresh = state.jobs.isEmpty
-        for song in songs where !pending.contains(Key(song)) {
+        for song in songs where !isPending(song) {
             let key = Key(song)
             failures[key] = nil
-            if let file = localFile(song) {
+            if let file = Self.checkedCache(localFile(song), tier: tier ?? song.requestedQuality) {
                 // A cross-ID match already has a library row: don't create a second one.
                 if indexed(song) == nil && !library.localSongs.contains(where: { $0.url == file }) { library.registerCache(song, file) }
                 continue
@@ -181,7 +214,7 @@ private final class TransferObserver: NSObject, URLSessionDownloadDelegate, @unc
         persist(); start()
     }
     func stop() {
-        worker?.cancel(); state.jobs.removeAll(); pending.removeAll(); total = 0
+        worker?.cancel(); state.jobs.removeAll(); pendingOrigins.removeAll(); pending.removeAll(); total = 0
         completed = 0; state.completed = 0; state.batchTotal = 0
         resetProgress()
         isPaused = false; state.paused = false; persist() // Keep the server's cooldown.
@@ -212,6 +245,7 @@ private final class TransferObserver: NSObject, URLSessionDownloadDelegate, @unc
                 let scope = BulkHTTP()
                 try await DownloadTrace.$current.withValue(trace) { try await BulkHTTP.$current.withValue(scope) { try await transfer(job, scope: scope) } }
                 try Task.checkCancellation()
+                if let ids = state.jobs.first?.appleOrigins { associate(ids, with: job.song) }
                 failures[key] = nil
                 DownloadReports.save(trace, song: job.song, result: "成功")
                 completed += 1; state.completed = completed
@@ -234,13 +268,35 @@ private final class TransferObserver: NSObject, URLSessionDownloadDelegate, @unc
                 DownloadReports.save(trace, song: job.song, result: "失败 · " + DownloadTrace.reason(error))
                 failures[key] = L10n.message(for: error)
             }
+            for id in state.jobs.first?.appleOrigins ?? [] {
+                failures[Key(appleID: id)] = failures[key]
+                pendingOrigins[id] = nil
+            }
             pending.remove(key); state.jobs.removeFirst(); persist()
         }
+    }
+    nonisolated private static func checkedCache(_ file: URL?, tier: String?) -> URL? {
+        guard let file, let tier else { return file }
+        do { _ = try checkedFormat(file, tier: tier); return file } catch { return nil }
+    }
+    nonisolated private static func checkedFormat(_ file: URL, tier: String?) throws -> PlaybackFiles.Format {
+        let format: PlaybackFiles.Format
+        do { format = try PlaybackFiles.inspect(file) } catch {
+            DownloadTrace.current?.note("无法识别音频格式，拒绝此文件"); throw error
+        }
+        let detail = "实际编码 \(format.codec) / \(format.ext)，位深 \(format.bits)，码率 \(format.bitrate) bps"
+        guard format.accepts(tier) else {
+            DownloadTrace.current?.note(detail + "；与请求档位 \(DownloadTrace.tier(tier)) 不符，拒绝此文件")
+            throw SourceFailure("实际音频 \(format.codec) 与请求音质 \(DownloadTrace.tier(tier)) 不符")
+        }
+        DownloadTrace.current?.note(detail + "；校验通过")
+        return format
     }
     /// PlaybackFiles' legacy transfer API discards the response headers. Preserve
     /// its cache layout and audio validation, but inspect this *same* GET (no probe).
     nonisolated static func saveQueued(_ song: Song, from source: URL, progress: @escaping @Sendable (Int64, Int64?) -> Void = { _, _ in }) async throws -> URL {
-        if let existing = PlaybackFiles.existing(song) { return existing }
+        let tier = SourceEngine.transferTier ?? song.requestedQuality
+        if let existing = checkedCache(PlaybackFiles.existing(song), tier: tier) { return existing }
         guard ProviderSession.webURL(source.absoluteString) != nil, source.pathExtension.lowercased() != "m3u8" else { throw PlaybackFiles.CacheError.unsupported }
         var request = URLRequest(url: source)
         request.setValue("identity", forHTTPHeaderField: "Accept-Encoding")
@@ -258,9 +314,7 @@ private final class TransferObserver: NSObject, URLSessionDownloadDelegate, @unc
         }
         let mime = response.mimeType ?? ""
         guard !mime.contains("mpegurl"), !mime.hasPrefix("text/") else { throw PlaybackFiles.CacheError.unsupported }
-        let extensions = ["mp3", "m4a", "mp4", "aac", "flac", "wav", "aiff", "aif", "caf", "alac", "ogg", "opus"]
-        let ext = [response.url?.pathExtension, source.pathExtension, UTType(mimeType: mime)?.preferredFilenameExtension]
-            .compactMap { $0?.lowercased() }.first(where: extensions.contains) ?? "mp3"
+        let ext = try checkedFormat(temp, tier: tier).ext
         var folder = PlaybackFiles.folder(song)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         var values = URLResourceValues(); values.isExcludedFromBackup = true; try folder.setResourceValues(values)
@@ -269,14 +323,14 @@ private final class TransferObserver: NSObject, URLSessionDownloadDelegate, @unc
         defer { try? FileManager.default.removeItem(at: stage) }
         guard try await !AVURLAsset(url: stage).loadTracks(withMediaType: .audio).isEmpty else { throw PlaybackFiles.CacheError.unsupported }
         try Task.checkCancellation()
-        if let existing = PlaybackFiles.existing(song) { return existing }
+        if let existing = checkedCache(PlaybackFiles.existing(song), tier: tier) { return existing }
         let file = folder.appendingPathComponent("audio").appendingPathExtension(ext)
-        try FileManager.default.moveItem(at: stage, to: file)
+        try PlaybackFiles.install(stage, as: file, replacing: PlaybackFiles.existing(song))
         return file
     }
     private func transfer(_ job: Job, scope: BulkHTTP) async throws {
         let song = job.song
-        if let file = localFile(song) {
+        if let file = Self.checkedCache(localFile(song), tier: job.tier ?? song.requestedQuality) {
             if indexed(song) == nil && !library.localSongs.contains(where: { $0.url == file }) { library.registerCache(song, file) }
             return
         }
@@ -296,7 +350,7 @@ private final class TransferObserver: NSObject, URLSessionDownloadDelegate, @unc
         let media = job.best ? try await engine.downloadBestMedia(job.candidate ?? song, tier: job.tier, manual: job.candidate != nil, routes: job.routes, save: save) : try await engine.downloadMedia(song, save: save)
         var saved = song
         if song.requestedQuality != nil {
-            saved.id = "exact:" + PlaybackFiles.folder(song).lastPathComponent
+            saved.id = exactID(song)
             saved.requestedQuality = nil
             saved.url = nil
         }

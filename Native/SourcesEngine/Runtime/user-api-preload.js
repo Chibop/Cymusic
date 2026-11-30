@@ -327,11 +327,12 @@ globalThis.lx_setup = (key, id, name, description, version, author, homepage, ra
         const userSource = info.sources[source]
         if (!userSource || userSource.type !== 'music') continue
         const qualitys = supportQualitys[source]
+        const declared = Array.isArray(userSource.qualitys) ? userSource.qualitys.filter(q => typeof q === 'string').map(q => q.trim().toLowerCase()) : []
         const actions = supportActions[source]
         sourceInfo.sources[source] = {
           type: 'music',
           actions: actions.filter(a => userSource.actions.includes(a)),
-          qualitys: qualitys.filter(q => Array.isArray(userSource.qualitys) && userSource.qualitys.includes(q)),
+          qualitys: qualitys.filter(q => declared.includes(q)),
         }
       }
     } catch (error) {

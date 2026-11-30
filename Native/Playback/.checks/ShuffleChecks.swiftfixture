@@ -1,0 +1,50 @@
+@_exported import UIKit
+import Foundation
+
+protocol ChineseUIError: LocalizedError {}
+enum L10n { static func message(for error: Error) -> String { error.localizedDescription } }
+enum SourceCatalog {
+  static func lyrics(_ song: Song) async throws -> String? { nil }
+  @MainActor static func applyLyrics(for song: Song, isCurrent: () -> Bool, apply: (String) -> Void) async {}
+}
+
+@main enum ShuffleChecks {
+  @MainActor static func main() async throws {
+    let suite = UUID().uuidString, prefs = UserDefaults(suiteName: suite)!
+    defer { prefs.removePersistentDomain(forName: suite) }
+    let player = Playback(defaults: prefs)
+    let file = URL(fileURLWithPath: CommandLine.arguments[1])
+    let song = Song(id: "test", title: "test", artist: "artist", url: file)
+    var second = song, third = song, fourth = song
+    second.id = "second"; third.id = "third"; fourth.id = "fourth"
+    player.play([song], index: 0)
+    if ProcessInfo.processInfo.environment["CY_SHUFFLE_REAL_AUDIO"] != "1" {
+      // Drive the same entry as AVPlayer's .playing notification without requiring an audio session.
+      player.recordPlaybackStart(); player.recordPlaybackStart()
+      precondition(player.playCount(for: song) == 1)
+      player.select(0); player.recordPlaybackStart()
+      player.play([second], index: 0); player.recordPlaybackStart()
+      let reopened = Playback(defaults: prefs)
+      for _ in 0..<32 {
+        let order = reopened.groupedShuffle([song, second, third, fourth])
+        precondition(Set(order.prefix(2).map(\.id)) == [third.id, fourth.id])
+        precondition(order.suffix(2).map(\.id) == [second.id, song.id])
+      }
+      reopened.mode = .shuffle
+      reopened.play([third, song, second, fourth], index: 0)
+      for expected in [fourth, second, song] { reopened.next(); precondition(reopened.current?.id == expected.id) }
+      reopened.next(); precondition(reopened.current.map(reopened.playCount(for:)) == 0)
+      print("PASS: once per selection, persisted counts, bucket ordering, skip and next round")
+      return
+    }
+    precondition(player.playCount(for: song) == 0)
+    for _ in 0..<200 where !player.isPlaying { try await Task.sleep(nanoseconds: 20_000_000) }
+    precondition(player.isPlaying && player.playCount(for: song) == 1, "actual play must count once: playing=\(player.isPlaying), count=\(player.playCount(for: song)), error=\(player.errorMessage ?? "none"), loading=\(player.loading)")
+    player.pause(); player.resume()
+    for _ in 0..<200 where !player.isPlaying { try await Task.sleep(nanoseconds: 20_000_000) }
+    precondition(player.isPlaying && player.playCount(for: song) == 1)
+    player.clear()
+    precondition(Playback(defaults: prefs).playCount(for: song) == 1)
+    print("Real playback: selection, pause/resume and persistence passed")
+  }
+}

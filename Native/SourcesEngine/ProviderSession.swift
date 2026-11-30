@@ -121,7 +121,7 @@ actor ProviderSession {
     func qualities(for song: Song, preferred: SourceEngine.Quality, best: Bool = false) -> [String] {
         guard let capability = capabilities[Self.platform(song)],
               (capability["actions"] as? [String])?.contains("musicUrl") == true else { return [] }
-        let supported = capability["qualitys"] as? [String] ?? []
+        let supported = (capability["qualitys"] as? [String] ?? []).map(normalizedTier)
         if best { return Self.bestLevels.filter(supported.contains) }
         let order: [SourceEngine.Quality] = [.lossless, .standard, .low]
         return order.drop(while: { $0 != preferred }).map(\.rawValue).filter(supported.contains)

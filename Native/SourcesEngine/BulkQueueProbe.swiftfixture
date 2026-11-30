@@ -49,12 +49,12 @@ private final class AppleCatalogProbe: URLProtocol {
               if(source === 'mg' && !(m.id === '001' && m.contentId === '002' && m.copyrightId === '003')) throw Error('missing MG IDs');
               return '\(base)/apple/\(label)/'+source+'?info='+encodeURIComponent(JSON.stringify(m));
             });
-            const cap={type:'music',actions:['musicUrl'],qualitys:['flac']};
+            const cap={type:'music',actions:['musicUrl'],qualitys:[' fLac ']};
             lx.send(lx.EVENT_NAMES.inited,{sources:{kg:cap,mg:cap,tx:cap,wy:cap}});
             """, name: label)
     }
     let library = Library(), queue = DownloadCenter(engine: engine, library: library, journal: dir.appendingPathComponent("apple-queue"))
-    queue.setAppleQuality("flac")
+    queue.setAppleQuality(" FLAC "); precondition(queue.appleQuality == "flac")
     for site in ["kg", "mg"] {
         let song = Song(id: "apple-library:" + UUID().uuidString, title: site == "mg" ? "16月6日晴" : site.uppercased(), artist: "Artist", platform: "apple-library", album: "Studio", duration: 123)
         defer { try? FileManager.default.removeItem(at: PlaybackFiles.folder(song)) }
@@ -62,9 +62,9 @@ private final class AppleCatalogProbe: URLProtocol {
         let deadline = Date().addingTimeInterval(20)
         while !queue.pending.isEmpty && Date() < deadline { try await Task.sleep(nanoseconds: 20_000_000) }
         guard queue.completed == 1, let file = queue.localFile(song) else { throw SourceFailure("\(site): \(queue.failures)") }
-        guard let report = DownloadReports.recent.first, report.title == song.title, report.result == "成功", report.text.contains("传输响应 HTTP 200"), report.text.contains("登记资料库"), !report.text.contains("http://"), !report.text.contains(base) else { fatalError("下载诊断缺少阶段或包含私密链接") }
+        guard let report = DownloadReports.recent.first, report.title == song.title, report.result == "成功", report.text.contains("传输响应 HTTP 200"), report.text.contains("实际编码 FLAC"), report.text.contains("登记资料库"), !report.text.contains("http://"), !report.text.contains(base) else { fatalError("下载诊断缺少阶段或包含私密链接") }
         let bytes = try Data(contentsOf: file)
-        precondition(bytes.starts(with: Data("RIFF".utf8)) && library.localSongs.last?.audioSource == "selected" && library.localSongs.last?.id == song.id)
+        precondition(file.pathExtension == "flac" && bytes.starts(with: Data("fLaC".utf8)) && library.localSongs.last?.audioSource == "selected" && library.localSongs.last?.id == song.id)
     }
     let original = Song(id: UUID().uuidString, title: "Another recording", artist: "Different artist", platform: "apple-library", duration: 300)
     var selected = Song(id: "001", title: "Manual result", artist: "Artist", platform: "mg")
@@ -132,7 +132,7 @@ private final class AppleCatalogProbe: URLProtocol {
     for label in ["A", "B"] {
         try await engine.importScript("""
             lx.on(lx.EVENT_NAMES.request, async ({source,info}) => '\(base)/exact/\(label)/'+source+'/'+info.musicInfo.hash+'/'+info.type);
-            lx.send(lx.EVENT_NAMES.inited,{sources:{kg:{type:'music',actions:['musicUrl'],qualitys:['128k','flac24bit','320k']}}});
+            lx.send(lx.EVENT_NAMES.inited,{sources:{kg:{type:'music',actions:['musicUrl'],qualitys:['128k',' FLAC24Bit ','320k',' FLAC ']}}});
             """, name: label)
     }
     let plain = Song(id: "fixture-" + UUID().uuidString, title: "Probe", artist: "Probe", platform: "kg", lyrics: "[00:00.00]Probe")
@@ -142,20 +142,27 @@ private final class AppleCatalogProbe: URLProtocol {
     var low = plain; low.searchScriptID = engine.scripts[0].id; low.requestedQuality = "128k"; low.url = old
     var high = low; high.requestedQuality = "flac24bit"
     var other = low; other.searchScriptID = engine.scripts[1].id
-    var broken = low; broken.requestedQuality = "320k"
+    var broken = low; broken.requestedQuality = "  FlAc  "
     let variants = [low, high, other]
     defer { for item in variants + [broken] { try? FileManager.default.removeItem(at: PlaybackFiles.folder(item)) } }
     for audition in [low, high] {
         let media = try await engine.resolveMedia(audition)
         precondition(media.url.path == "/exact/A/kg/\(plain.id)/\(audition.requestedQuality!)" && media.quality == audition.requestedQuality)
     }
+    // An earlier release registered MP3 bytes under a FLAC filename.
+    let stale = PlaybackFiles.folder(high).appendingPathComponent("audio.flac")
+    try FileManager.default.createDirectory(at: stale.deletingLastPathComponent(), withIntermediateDirectories: true)
+    try Data(contentsOf: URL(fileURLWithPath: "Fixtures/tone.mp3")).write(to: stale)
     let library = Library(); library.registerCache(plain, old)
+    var indexedHigh = high; indexedHigh.id = "exact:" + PlaybackFiles.folder(high).lastPathComponent; indexedHigh.requestedQuality = nil
+    library.registerCache(indexedHigh, stale)
     let queue = DownloadCenter(engine: engine, library: library, journal: dir.appendingPathComponent("exact-queue"))
     func drain() async throws {
         let until = Date().addingTimeInterval(20)
         while !queue.pending.isEmpty && Date() < until { try await Task.sleep(nanoseconds: 20_000_000) }
         precondition(queue.pending.isEmpty)
     }
+    precondition(queue.localFile(high) == nil, "stale MP3 accepted as FLAC")
     queue.enqueue([low, low, high, other]); try await drain()
     precondition(queue.completed == 3 && queue.failures.isEmpty, "queue collision or transfer failure: \(queue.failures)")
     let urls = variants.compactMap(queue.localFile)
@@ -168,9 +175,43 @@ private final class AppleCatalogProbe: URLProtocol {
     queue.enqueue(variants); precondition(queue.pending.isEmpty)
     queue.enqueue([broken]); try await drain()
     precondition(queue.failures[DownloadCenter.Key(broken)] != nil && queue.localFile(broken) == nil)
-    do { _ = try await engine.resolveMedia(broken); fatalError("failed tier silently resolved") } catch {}
+    precondition(DownloadReports.recent.first?.text.contains("实际编码 MP3") == true && DownloadReports.recent.first?.text.contains("不符") == true)
+    do { _ = try await engine.resolveMedia(broken); fatalError("MP3 silently resolved for exact FLAC") } catch {}
     let preserved = try Data(contentsOf: old)
     precondition(original == preserved && library.localSongs.count == 4)
+}
+
+@MainActor func verifyManualOrigins(_ dir: URL, _ base: String, _ preload: URL) async throws {
+    let engine = SourceEngine(store: dir.appendingPathComponent("manual-scripts"), preload: preload, matcher: { _ in fatalError("unpinned search") })
+    try await engine.importScript("""
+        lx.on(lx.EVENT_NAMES.request, async ({info}) => '\(base)/manual/'+info.type);
+        lx.send(lx.EVENT_NAMES.inited,{sources:{kg:{type:'music',actions:['musicUrl'],qualitys:['128k','320k']}}});
+        """, name: "Manual")
+    let low = Song(id: UUID().uuidString, title: "Different provider title", artist: "Artist", platform: "kg", lyrics: "[00:00.00]line", searchScriptID: engine.scripts[0].id, requestedQuality: "128k")
+    var broken = low; broken.requestedQuality = "320k"
+    defer { for s in [low, broken] { try? FileManager.default.removeItem(at: PlaybackFiles.folder(s)) } }
+    let origin = Song(id: "apple-library:77", title: "Original", artist: "Different", platform: "apple-library")
+    var second = origin; second.id += "8"
+    let journal = dir.appendingPathComponent("manual-queue"), library = Library()
+    var queue = DownloadCenter(engine: engine, library: library, journal: journal)
+    func drain() async throws {
+        let end = Date().addingTimeInterval(15)
+        while !queue.pending.isEmpty && Date() < end { try await Task.sleep(nanoseconds: 20_000_000) }
+        precondition(queue.pending.isEmpty)
+    }
+    queue.pause(); queue.enqueue([low]); queue.enqueueManual(low, for: origin); queue.enqueueManual(broken, for: origin)
+    precondition(queue.total == 1 && queue.isPending(origin) && queue.localFile(origin) == nil)
+    queue = DownloadCenter(engine: engine, library: library, journal: journal)
+    precondition(queue.isPending(origin)); queue.resume(); try await drain()
+    guard let file = queue.localFile(low) else { throw SourceFailure("Manual transfer: \(queue.failures)") }
+    precondition(queue.localFile(origin) == file && queue.localFile(second) == nil)
+    queue.enqueueManual(broken, for: second); try await drain()
+    precondition(queue.localFile(second) == nil && queue.failures[.init(second)] != nil)
+    queue.enqueueManual(low, for: second); precondition(queue.pending.isEmpty && queue.failures[.init(second)] == nil)
+    queue = DownloadCenter(engine: engine, library: library, journal: journal)
+    precondition(queue.localFile(origin) == file && queue.localFile(second) == file && library.localSongs.count == 1)
+    try FileManager.default.removeItem(at: file); precondition(queue.localFile(origin) == nil)
+    print("PASS: pinned manual choice, duplicate taps, pending and completed relaunch, failure, cached reuse, stale-file rejection, one library row")
 }
 
 @MainActor func verifyBulk(_ dir: URL, _ base: String, _ preload: URL) async throws {

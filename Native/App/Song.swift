@@ -1,5 +1,7 @@
 import Foundation
 
+func normalizedTier(_ value: String) -> String { value.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }
+
 struct Song: Codable, Identifiable, Hashable {
     var id: String
     var title: String
