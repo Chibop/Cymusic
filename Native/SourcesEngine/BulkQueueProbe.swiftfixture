@@ -28,7 +28,7 @@ private final class AppleCatalogProbe: URLProtocol {
         case "songsearch.kugou.com":
             json = #"{"status":1,"data":{"lists":[{"ID":"0410","AlbumID":"500","FileHash":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA","HQFileHash":"BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB","SQFileHash":"CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC","SongName":"KG","SingerName":"Artist","Duration":123}]}}"#
         case "c.musicapp.migu.cn":
-            json = #"{"code":"000000","songResultData":{"result":[{"id":"001","contentId":"002","copyrightId":"003","name":"MG","singers":[{"name":"Artist"}],"albums":[{"name":"Studio"}]}]}}"#
+            json = #"{"code":"000000","songResultData":{"result":[{"id":"001","contentId":"002","copyrightId":"003","name":"16月6日 晴","singers":[{"name":"Artist"}],"albums":[{"name":"Studio"}]}]}}"#
         default: fatalError("Unselected catalog: \(u)")
         }
         client?.urlProtocol(self, didReceive: HTTPURLResponse(url: u, statusCode: 200, httpVersion: nil, headerFields: nil)!, cacheStoragePolicy: .notAllowed)
@@ -55,7 +55,7 @@ private final class AppleCatalogProbe: URLProtocol {
     }
     let library = Library(), queue = DownloadCenter(engine: engine, library: library, journal: dir.appendingPathComponent("apple-queue"))
     for site in ["kg", "mg"] {
-        let song = Song(id: "apple-library:" + UUID().uuidString, title: site.uppercased(), artist: "Artist", platform: "apple-library", album: "Studio", duration: 123)
+        let song = Song(id: "apple-library:" + UUID().uuidString, title: site == "mg" ? "16月6日晴" : site.uppercased(), artist: "Artist", platform: "apple-library", album: "Studio", duration: 123)
         defer { try? FileManager.default.removeItem(at: PlaybackFiles.folder(song)) }
         queue.setAppleDownloadRoutes([engine.scripts[1].id: [site]]); queue.enqueueApple([song])
         let deadline = Date().addingTimeInterval(20)

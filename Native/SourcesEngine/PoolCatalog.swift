@@ -86,6 +86,7 @@ enum PoolCatalog {
         var request = URLRequest(url: url, timeoutInterval: 15)
         request.setValue(referer, forHTTPHeaderField: "Referer")
         let (data, response) = try await URLSession.shared.data(for: request)
+        DownloadTrace.current?.note("目录响应 HTTP \((response as? HTTPURLResponse)?.statusCode ?? 0)，\(data.count) 字节")
         try BulkHTTP.check(response)
         try Task.checkCancellation()
         guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else { throw URLError(.badServerResponse) }

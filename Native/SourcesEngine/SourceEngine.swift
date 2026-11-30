@@ -354,11 +354,12 @@ struct SourceScript: Codable, Identifiable {
                             case "kg": native = try await PoolCatalog.kugou(query)
                             case "mg": native = try await PoolCatalog.migu(song.title)
                             case "kw": native = try await PoolCatalog.kuwo(query)
-                            default: found += try await PoolMatcher.candidates(for: song, services: [service]); continue
+                            case "tx": native = try await PoolCatalog.qq(query)
+                            default: native = try await PoolCatalog.netEase(query)
                             }
                             if let match = PoolMatcher.match(song, in: native.filter { $0.platform == service }) { found.append(match) }
                         }
-                        catch { last = error }
+                        catch { DownloadTrace.current?.note("目录查询失败 · " + DownloadTrace.reason(error)); last = error }
                         try Task.checkCancellation(); try BulkHTTP.current?.check()
                     }
                 }
