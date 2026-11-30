@@ -10,7 +10,7 @@ private struct ShelfAlbum: Identifiable {
         options: [.caseInsensitive, .diacriticInsensitive], locale: .current)
     }
     return Dictionary(grouping: songs) { song in
-      [key(song.album ?? ""), key(song.albumArtist ?? song.artist)].joined(separator: "\u{0}")
+      [key(song.album ?? ""), key(AlbumCatalogKey.credit(song))].joined(separator: "\u{0}")
     }.map { key, tracks in
       let sorted = tracks.sorted {
         let a = library.trackOrder($0)
@@ -19,7 +19,7 @@ private struct ShelfAlbum: Identifiable {
       }
       let s = sorted[0]
       return Self(
-        id: key, title: s.album ?? "未知专辑", artist: s.albumArtist ?? s.artist,
+        id: key, title: s.album ?? "未知专辑", artist: AlbumCatalogKey.credit(s),
         tracks: sorted, art: sorted.lazy.compactMap { library.albumArtwork(for: $0) }.first)
     }.sorted {
       $0.title == $1.title
@@ -642,6 +642,7 @@ private struct AlbumDetail: View {
   @State private var removing: Song?
   @EnvironmentObject private var downloads: DownloadCenter
   @State private var catalog: [Song] = []
+  @State private var loadingCatalog = false
   @State private var selectedMissing: String?
   @State private var artwork: ArtworkSelection?
   private var key: AlbumCatalogKey? {
@@ -684,6 +685,8 @@ private struct AlbumDetail: View {
             Label("随机播放", systemImage: "shuffle").frame(maxWidth: .infinity, minHeight: 32)
           }
         }.disabled(tracks.isEmpty).buttonStyle(.bordered).tint(.pink).padding(.vertical, 12)
+        if loadingCatalog { ProgressView("正在补全专辑曲目…") }
+        else if catalog.isEmpty { Text("未取得这张专辑的曲目表，仅显示本机歌曲").font(.caption).foregroundStyle(.secondary) }
         ForEach(Array(rows.enumerated()), id: \.element.id) { i, row in
           let song = row.song
           Divider()
@@ -747,8 +750,21 @@ private struct AlbumDetail: View {
       .task(id: key) {
         catalog = []
         guard let key else { return }
+        loadingCatalog = true
+        let ids = Set(album.tracks.map(\.id))
+        let snapshotRows = await Task.detached { () -> [Song] in
+          let dir = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("AppleLibrary")
+          guard let snapshot = try? AppleLibraryDisk(directory: dir).load() else { return [] }
+          let groups = snapshot.albums
+          let anchored = groups.filter { group in group.tracks.contains { ids.contains($0.id) } }
+          let matches = anchored.isEmpty ? groups.filter { g in g.tracks.allSatisfy { key.contains($0.song) } } : anchored
+          return matches.count == 1 ? matches[0].tracks.map(\.song) : []
+        }.value
+        guard !Task.isCancelled else { return }; catalog = snapshotRows
         let result = await AlbumCatalog.shared.tracks(for: key)
-        if !Task.isCancelled { catalog = result }
+        guard !Task.isCancelled else { return }
+        if !result.isEmpty && AlbumCatalogRow.merge(local: local, catalog: result).filter({ !$0.owned }).count >= AlbumCatalogRow.merge(local: local, catalog: snapshotRows).filter({ !$0.owned }).count { catalog = result }
+        loadingCatalog = false
       }
   }
 
@@ -763,6 +779,7 @@ private struct AlbumDetail: View {
           Text("\(number)").font(.subheadline.monospacedDigit()).frame(minWidth: 20)
           VStack(alignment: .leading, spacing: 3) {
             Text(verbatim: song.title)
+            Text("未下载").font(.caption2)
             if let reason = downloads.failures[key] { Text(verbatim: reason).font(.caption2) }
           }
           Spacer()
@@ -770,7 +787,7 @@ private struct AlbumDetail: View {
       }.accessibilityAddTraits(selectedMissing == song.id ? .isSelected : [])
       Button {
         selectedMissing = song.id
-        downloads.enqueue([song])
+        downloads.enqueueApple([song])
       } label: {
         Group {
           if pending {

@@ -17,7 +17,12 @@ struct AlbumCatalogKey: Hashable, Codable {
   }
 
   func contains(_ song: Song) -> Bool {
-    self == Self(song.album, song.albumArtist ?? song.artist)
+    self == Self(song.album, Self.credit(song))
+  }
+
+  static func credit(_ song: Song) -> String {
+    let credit = song.albumArtist?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+    return credit.isEmpty ? song.artist : credit
   }
 }
 
@@ -40,21 +45,25 @@ struct AlbumCatalogRow: Identifiable {
     return true
   }
 
-  /// If even one local recording cannot be placed unambiguously, keep the original local shelf.
+  /// Require a local anchor; preserve unmatched local tracks without hiding the rest of the release.
   static func merge(local: [Song], catalog: [Song]) -> [Self] {
     let fallback = local.map { Self(song: $0, owned: true, number: nil) }
     guard !local.isEmpty, !catalog.isEmpty else { return fallback }
-    var owned = [Int: [Song]]()
+    var owned = [Int: [Song]](), unmatched = [Self](), uncertain = Set<Int>()
     for song in local {
-      let exact = catalog.indices.filter { song.platform == "apple" && catalog[$0].id == song.id }
+      let exact = catalog.indices.filter { song.platform == catalog[$0].platform && catalog[$0].id == song.id }
       let indices = exact.isEmpty ? catalog.indices.filter { matches(song, catalog[$0]) } : exact
-      guard indices.count == 1, let index = indices.first else { return fallback }
+      guard indices.count == 1, let index = indices.first else {
+        uncertain.formUnion(indices); unmatched.append(Self(song: song, owned: true, number: nil)); continue
+      }
       owned[index, default: []].append(song)
     }
+    guard !owned.isEmpty else { return fallback }
     return catalog.enumerated().flatMap { index, remote -> [Self] in
       if let songs = owned[index] { return songs.map { Self(song: $0, owned: true, number: index + 1) } }
+      if uncertain.contains(index) { return [] }
       return [Self(song: remote, owned: false, number: index + 1)]
-    }
+    } + unmatched
   }
 }
 
