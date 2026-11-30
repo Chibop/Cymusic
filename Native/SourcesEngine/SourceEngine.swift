@@ -201,8 +201,8 @@ struct SourceScript: Codable, Identifiable {
         try await pooled(song, scripts: scripts, quality: quality, accept: save)
     }
 
-    func downloadBestMedia(_ song: Song, routes: [String: Set<String>]? = nil, save: @escaping (URL) async throws -> URL) async throws -> Media {
-        try await pooled(song, scripts: scripts, quality: .lossless, best: true, routes: routes, accept: save)
+    func downloadBestMedia(_ song: Song, tier: String? = nil, manual: Bool = false, routes: [String: Set<String>]? = nil, save: @escaping (URL) async throws -> URL) async throws -> Media {
+        try await pooled(song, scripts: scripts, quality: .lossless, best: true, tier: tier, manual: manual, routes: routes, accept: save)
     }
 
     /// Use only the ID of the verified match (never a fuzzy title-only lyric).
@@ -252,14 +252,14 @@ struct SourceScript: Codable, Identifiable {
         return url
     }
 
-    private func pooled(_ song: Song, scripts installed: [SourceScript], quality: Quality, best: Bool = false,
+    private func pooled(_ song: Song, scripts installed: [SourceScript], quality: Quality, best: Bool = false, tier: String? = nil, manual: Bool = false,
                         routes: [String: Set<String>]? = nil,
                         accept: @escaping (URL) async throws -> URL) async throws -> Media {
         try Task.checkCancellation()
         let pin = song.searchScriptID
         let requestedQuality = song.requestedQuality
         let native = ProviderSession.platform(song)
-        if song.metadataProvider == LanyueCatalog.providerID && (pin == nil || requestedQuality == nil) {
+        if !manual && song.metadataProvider == LanyueCatalog.providerID && (pin == nil || requestedQuality == nil) {
             throw SourceFailure("请选择播放音源和音质")
         }
         if requestedQuality != nil && (pin?.isEmpty != false || native.isEmpty) { throw SourceFailure("指定音质需要选择音源和平台") }
@@ -275,7 +275,7 @@ struct SourceScript: Codable, Identifiable {
         let key = MatchKey(song), version = revision
         var last: Error = SourceFailure(scripts.isEmpty ? "请先导入音源" : "没有可用的匹配音源")
         func direct() async throws -> Media? {
-            guard pin == nil, routes == nil, let url = song.url, url.isFileURL || ProviderSession.webURL(url.absoluteString) != nil else { return nil }
+            guard !manual, tier == nil, pin == nil, routes == nil, let url = song.url, url.isFileURL || ProviderSession.webURL(url.absoluteString) != nil else { return nil }
             do {
                 let accepted = try await accept(url)
                 try Task.checkCancellation()
@@ -374,11 +374,16 @@ struct SourceScript: Codable, Identifiable {
                 throw last
             }
             if best {
+                let levels = tier.map { [$0] } ?? ProviderSession.bestLevels
+                if manual {
+                    for level in levels { if let media = try await attempt(song, exact: level) { return media } }
+                    throw last
+                }
                 var candidates = [song] + [matches[key]].compactMap { $0 }
                 var discovered = false
                 // Work down a single quality ladder across all matched catalogs
                 // and scripts. Never repeat metadata searches at lower tiers.
-                for level in ProviderSession.bestLevels {
+                for level in levels {
                     for candidate in candidates { if let media = try await attempt(candidate, exact: level) { return media } }
                     if !discovered {
                         discovered = true

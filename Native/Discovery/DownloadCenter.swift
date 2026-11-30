@@ -55,6 +55,8 @@ private final class TransferObserver: NSObject, URLSessionDownloadDelegate, @unc
         let song: Song
         let best: Bool
         var routes: [String: Set<String>]?
+        var tier: String?
+        var candidate: Song?
         var retries = 0
     }
     private struct State: Codable {
@@ -95,7 +97,15 @@ private final class TransferObserver: NSObject, URLSessionDownloadDelegate, @unc
         state.appleDownloadRoutes = value
         persist()
     }
-    func enqueueApple(_ songs: [Song]) { append(songs, best: true, routes: appleDownloadRoutes) }
+    @Published private(set) var appleQuality = UserDefaults.standard.string(forKey: "downloads.appleQuality") ?? "flac"
+    func setAppleQuality(_ quality: String) {
+        guard (["best"] + ProviderSession.bestLevels).contains(quality) else { return }
+        appleQuality = quality
+        UserDefaults.standard.set(quality, forKey: "downloads.appleQuality")
+    }
+    func enqueueApple(_ songs: [Song], candidate: Song? = nil) {
+        append(songs, best: true, routes: appleDownloadRoutes, tier: appleQuality == "best" ? nil : appleQuality, candidate: candidate)
+    }
     func progress(for song: Song) -> Double? {
         guard activeKey == Key(song), let expectedBytes, expectedBytes > 0 else { return nil }
         return min(1, Double(receivedBytes) / Double(expectedBytes))
@@ -145,7 +155,7 @@ private final class TransferObserver: NSObject, URLSessionDownloadDelegate, @unc
     }
     func enqueue(_ songs: [Song]) { append(songs, best: false) }
     func enqueueBest(_ songs: [Song]) { append(songs, best: true) }
-    private func append(_ songs: [Song], best: Bool, routes: [String: Set<String>]? = nil) {
+    private func append(_ songs: [Song], best: Bool, routes: [String: Set<String>]? = nil, tier: String? = nil, candidate: Song? = nil) {
         var added = 0
         let fresh = state.jobs.isEmpty
         for song in songs where !pending.contains(Key(song)) {
@@ -156,7 +166,7 @@ private final class TransferObserver: NSObject, URLSessionDownloadDelegate, @unc
                 if indexed(song) == nil && !library.localSongs.contains(where: { $0.url == file }) { library.registerCache(song, file) }
                 continue
             }
-            pending.insert(key); state.jobs.append(Job(song: song, best: best, routes: routes)); added += 1
+            pending.insert(key); state.jobs.append(Job(song: song, best: best, routes: routes, tier: tier, candidate: candidate)); added += 1
         }
         guard added > 0 else { return }
         if fresh { completed = 0; state.completed = 0 }
@@ -189,7 +199,7 @@ private final class TransferObserver: NSObject, URLSessionDownloadDelegate, @unc
             let key = Key(job.song)
             let trace = DownloadTrace()
             let sites = job.routes.map { Set($0.values.flatMap { $0 }).map(DownloadTrace.site).sorted().joined(separator: ",") } ?? "按音源能力"
-            trace.note("入队来源 \(DownloadTrace.site(job.song.platform ?? ""))；允许站点 \(sites)；音质 \(DownloadTrace.tier(job.song.requestedQuality))；重试 \(job.retries)")
+            trace.note("入队来源 \(DownloadTrace.site(job.song.platform ?? ""))；允许站点 \(sites)；音质 \(DownloadTrace.tier(job.tier ?? job.song.requestedQuality))；重试 \(job.retries)")
             defer { resetProgress() }
             do {
                 while let after = state.after, after > Date() {
@@ -283,7 +293,7 @@ private final class TransferObserver: NSObject, URLSessionDownloadDelegate, @unc
                 }
             }
         }
-        let media = job.best ? try await engine.downloadBestMedia(song, routes: job.routes, save: save) : try await engine.downloadMedia(song, save: save)
+        let media = job.best ? try await engine.downloadBestMedia(job.candidate ?? song, tier: job.tier, manual: job.candidate != nil, routes: job.routes, save: save) : try await engine.downloadMedia(song, save: save)
         var saved = song
         if song.requestedQuality != nil {
             saved.id = "exact:" + PlaybackFiles.folder(song).lastPathComponent

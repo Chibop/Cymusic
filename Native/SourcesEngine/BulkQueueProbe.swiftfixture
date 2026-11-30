@@ -54,6 +54,7 @@ private final class AppleCatalogProbe: URLProtocol {
             """, name: label)
     }
     let library = Library(), queue = DownloadCenter(engine: engine, library: library, journal: dir.appendingPathComponent("apple-queue"))
+    queue.setAppleQuality("flac")
     for site in ["kg", "mg"] {
         let song = Song(id: "apple-library:" + UUID().uuidString, title: site == "mg" ? "16月6日晴" : site.uppercased(), artist: "Artist", platform: "apple-library", album: "Studio", duration: 123)
         defer { try? FileManager.default.removeItem(at: PlaybackFiles.folder(song)) }
@@ -65,6 +66,14 @@ private final class AppleCatalogProbe: URLProtocol {
         let bytes = try Data(contentsOf: file)
         precondition(bytes.starts(with: Data("RIFF".utf8)) && library.localSongs.last?.audioSource == "selected" && library.localSongs.last?.id == song.id)
     }
+    let original = Song(id: UUID().uuidString, title: "Another recording", artist: "Different artist", platform: "apple-library", duration: 300)
+    var selected = Song(id: "001", title: "Manual result", artist: "Artist", platform: "mg")
+    selected.nativeIDs = ["id":"001", "contentId":"002", "copyrightId":"003"]
+    defer { try? FileManager.default.removeItem(at: PlaybackFiles.folder(original)) }
+    queue.enqueueApple([original], candidate: selected)
+    let end = Date().addingTimeInterval(15)
+    while !queue.pending.isEmpty && Date() < end { try await Task.sleep(nanoseconds: 20_000_000) }
+    precondition(queue.localFile(original) != nil && library.localSongs.last?.id == original.id && library.localSongs.last?.quality == "flac")
     precondition(AppleCatalogProbe.lock.withLock { AppleCatalogProbe.hosts } == ["songsearch.kugou.com", "c.musicapp.migu.cn"])
 }
 
@@ -92,7 +101,7 @@ private final class AppleCatalogProbe: URLProtocol {
     defer { try? FileManager.default.removeItem(at: folder) }
     let library = Library(), journal = dir.appendingPathComponent("routes-queue")
     var initial: DownloadCenter? = DownloadCenter(engine: engine, library: library, journal: journal)
-    initial!.pause(); initial!.setAppleDownloadRoutes(routes); initial!.enqueueApple([song]); initial!.setAppleDownloadRoutes([:]); initial = nil
+    initial!.pause(); initial!.setAppleQuality("best"); initial!.setAppleDownloadRoutes(routes); initial!.enqueueApple([song]); initial!.setAppleDownloadRoutes([:]); initial = nil
     let queue = DownloadCenter(engine: engine, library: library, journal: journal)
     precondition(queue.appleDownloadRoutes == [:] && queue.progress(for: song) == nil); queue.resume()
     var observed = false

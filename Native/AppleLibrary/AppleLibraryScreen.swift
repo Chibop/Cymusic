@@ -29,7 +29,7 @@ import MediaPlayer
                 if let date = sync.snapshot?.syncedAt {
                     LabeledContent(zh ? "上次同步" : "Last synced", value: date.formatted(Date.FormatStyle(date: .abbreviated, time: .shortened).locale(L10n.locale)))
                 }
-            } footer: { Text(zh ? "同步只在此设备保存资料库信息。下载时会向音源搜索所选曲目，以可用的最高音质保存，并尝试获取歌词。" : "Sync keeps library metadata on this device. Downloads search providers for the selected tracks, request their best available quality, and look for lyrics.") }
+            } footer: { Text(zh ? "同步只在此设备保存资料库信息。下载时会向音源搜索所选曲目，按下载设置中的音质保存，并尝试获取歌词。" : "Sync keeps library metadata on this device. Downloads search providers for the selected tracks, request their best available quality, and look for lyrics.") }
             if !downloads.pending.isEmpty {
                 Section("下载队列") {
                     if let until = downloads.retryAfter { Text("限流等待至 \(until.formatted(Date.FormatStyle(date: .omitted, time: .standard).locale(L10n.locale)))") }
@@ -70,6 +70,7 @@ import MediaPlayer
     @EnvironmentObject private var library: Library
     @State private var downloaded = false
     @State private var query = ""
+    @State private var manual: Song?
     @State private var settings = false
     @State private var files: [String: URL] = [:]
     @State private var batch: [Song] = []
@@ -94,7 +95,7 @@ import MediaPlayer
             }.pickerStyle(.segmented)
             if !downloaded {
                 Button { enqueue(eligible.map(\.song)) } label: {
-                    Label(query.isEmpty ? (zh ? "下载全部 · 最高音质" : "Download all · Best quality") : (zh ? "下载搜索结果" : "Download search results"), systemImage: "arrow.down.circle")
+                    Label(query.isEmpty ? (zh ? "下载全部 · \(downloads.appleQuality == "best" ? "最高音质" : downloads.appleQuality.uppercased())" : "Download all · Best quality") : (zh ? "下载搜索结果" : "Download search results"), systemImage: "arrow.down.circle")
                 }.disabled(eligible.isEmpty || !routesEnabled)
             }
             batchProgress
@@ -113,6 +114,10 @@ import MediaPlayer
                         else if !track.canMatch { Text(zh ? "缺少匹配所需的歌曲名或艺人" : "Missing title or artist for provider search") }
                     }.font(.caption)
                     Spacer()
+                    if file == nil && !pending && (downloads.failures[key] != nil || !track.canMatch) {
+                        Button { manual = song } label: { Image(systemName: "exclamationmark.circle").foregroundStyle(.orange).frame(width: 44, height: 44) }
+                            .buttonStyle(.borderless).accessibilityLabel("人工匹配 " + track.title)
+                    }
                     if file == nil && !pending && track.canMatch {
                         Button { enqueue([song]) } label: { Image(systemName: "arrow.down.circle").frame(width: 44, height: 44) }
                             .buttonStyle(.borderless).disabled(!routesEnabled).accessibilityLabel((zh ? "下载 " : "Download ") + track.title)
@@ -124,6 +129,7 @@ import MediaPlayer
                 Button { settings = true } label: { Label(zh ? "下载设置" : "Download settings", systemImage: "slider.horizontal.3") }
                     .accessibilityIdentifier("apple.songs.settings")
             }
+            .sheet(item: $manual) { AppleManualMatch(song: $0) }
             .sheet(isPresented: $settings) { AppleRouteSettings(zh: zh) }
             .task(id: library.shelfRevision) {
                 var next = [String: URL]()
@@ -193,6 +199,11 @@ private struct AppleLocalFileDetails: View {
     var body: some View {
         NavigationStack {
             List {
+                Picker("下载音质", selection: Binding(get: { downloads.appleQuality }, set: downloads.setAppleQuality)) {
+                    ForEach(["flac", "flac24bit", "320k", "128k", "best"], id: \.self) { level in
+                        Text(level == "best" ? "最高可用音质" : level.uppercased()).tag(level)
+                    }
+                }
                 Button(zh ? "允许所有音源和平台" : "Allow all sources and platforms") { downloads.setAppleDownloadRoutes(nil) }
                     .accessibilityValue(downloads.appleDownloadRoutes == nil ? (zh ? "已选" : "Selected") : "")
                 if loading { ProgressView() }
