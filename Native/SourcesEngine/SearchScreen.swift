@@ -106,7 +106,7 @@ private struct SearchSongLabel: View {
     private var task: Task<Void, Never>?
 
     func open(_ seed: Song, engine: SourceEngine) {
-        let script = engine.scripts.first { $0.id == scriptID } ?? engine.scripts.first
+        let script = engine.destinationScripts.first { $0.id == scriptID } ?? engine.destinationScripts.first
         if self.seed != seed { self.seed = seed; selectScript(script, engine: engine) }
         else if script?.id != scriptID || script?.text != scriptText || (script != nil && !busy && sites.count > matches.count + failures.count) { selectScript(script, engine: engine) }
     }
@@ -155,7 +155,7 @@ private struct SearchSongDestination: View {
     @EnvironmentObject private var playback: Playback
     @EnvironmentObject private var downloads: DownloadCenter
 
-    private var script: SourceScript? { engine.scripts.first { $0.id == route.scriptID } }
+    private var script: SourceScript? { engine.destinationScripts.first { $0.id == route.scriptID } }
 
     var body: some View {
         List {
@@ -163,7 +163,7 @@ private struct SearchSongDestination: View {
             Section(seed.metadataProvider == LanyueCatalog.providerID ? "选择本站播放脚本" : "按脚本查询全部站点") {
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack {
-                        ForEach(engine.scripts) { item in
+                        ForEach(engine.destinationScripts) { item in
                             let selected = route.scriptID == item.id
                             Button(item.name) { route.selectScript(item, engine: engine) }
                                 .buttonStyle(.bordered).tint(selected ? .accentColor : .secondary)
@@ -172,7 +172,7 @@ private struct SearchSongDestination: View {
                         }
                     }
                 }
-                if engine.scripts.isEmpty { Text("请先在设置中导入音源脚本。").foregroundStyle(.secondary) }
+                if engine.destinationScripts.isEmpty { Text("请先在设置中导入音源脚本。").foregroundStyle(.secondary) }
                 if route.busy { ProgressView("正在查询所有可用站点…") }
                 if let failure = route.failures["_"] { Text(failure).foregroundStyle(.secondary) }
                 if !route.busy, route.sites.isEmpty, script != nil {

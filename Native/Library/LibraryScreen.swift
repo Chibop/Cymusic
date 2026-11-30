@@ -93,7 +93,7 @@ struct LibraryScreen: View {
   private var count: Int { browsingSongs ? songs.count : (page == .playing ? playback.queue.count : albums.count) }
   private var focus: Int { browsingSongs ? songIndex : (inQueue ? playback.index : selected) }
   private var focusedSong: Song? { browsingSongs && songs.indices.contains(songIndex) ? songs[songIndex] : (inQueue ? playback.current : nil) }
-  private var focusedTitle: String { focusedSong?.title ?? (page == .albums ? album?.title : nil) ?? "" }
+  private var focusedTitle: String { focusedSong.map(library.displayTitle(for:)) ?? (page == .albums ? album?.title : nil) ?? "" }
   private var focusedArt: URL? { focusedSong?.artwork ?? (page == .albums ? album?.art : nil) }
   private func step(_ n: Int) {
     if drawerOpen {
@@ -323,7 +323,7 @@ struct LibraryScreen: View {
     let tracks = browsingSongs ? songs : playback.queue
     let songShelf = page != .albums
     return CoverFlowShelf(count: count, focus: focus, reduceMotion: reduceMotion, step: step, activate: activate) { [albums] i in
-      songShelf ? SleeveItem(art: tracks[i].artwork, title: tracks[i].title) : SleeveItem(art: albums[i].art, title: albums[i].title)
+      songShelf ? SleeveItem(art: tracks[i].artwork, title: library.displayTitle(for: tracks[i])) : SleeveItem(art: albums[i].art, title: albums[i].title)
     }
       .accessibilityElement(children: .ignore).accessibilityLabel("Cover Flow")
       .accessibilityValue(focusedTitle)
@@ -698,7 +698,7 @@ private struct AlbumDetail: View {
                 .font(.subheadline.monospacedDigit()).foregroundStyle(.secondary).frame(
                   minWidth: 20)
                 VStack(alignment: .leading, spacing: 3) {
-                  Text(verbatim: song.title).font(.body)
+                  Text(verbatim: library.displayTitle(for: song)).font(.body)
                   if let q = song.quality {
                     Label(L10n.quality(q), systemImage: "waveform").font(.caption2).foregroundStyle(.secondary)
                   }
@@ -806,7 +806,7 @@ private struct CacheRemoval: ViewModifier {
       Button("Delete", role: .destructive) { library.removeCachedTrack(track) }
       Button("Cancel", role: .cancel) {}
     } message: { track in
-      Text(verbatim: track.title)
+      Text(verbatim: library.displayTitle(for: track))
     }
   }
 }
@@ -931,6 +931,8 @@ private struct CollectionTracksView: View {
 private struct LibraryTracks: View {
   @EnvironmentObject var library: Library
   @State private var artwork: Song?
+  @State private var renaming: Song?
+  @State private var draftTitle = ""
   let queue: [Song]
   let playlist: UUID?
   let play: ([Song], Int) -> Void
@@ -940,17 +942,18 @@ private struct LibraryTracks: View {
   var body: some View {
     if queue.isEmpty { Text("暂无歌曲").foregroundStyle(.secondary) }
     ForEach(Array(queue.enumerated()), id: \.element.id) { index, song in
+      let title = library.displayTitle(for: song)
       HStack {
         Button {
           play(queue, index)
         } label: {
           HStack {
             if sheetStyle {
-              Jacket(art: song.artwork, title: song.title).frame(width: 46, height: 46)
+              Jacket(art: song.artwork, title: title).frame(width: 46, height: 46)
                 .clipShape(RoundedRectangle(cornerRadius: 5)).accessibilityHidden(true)
             }
             VStack(alignment: .leading) {
-              Text(song.title).lineLimit(1)
+              Text(verbatim: title).lineLimit(1)
               Text(song.artist).font(.caption).foregroundStyle(.secondary).lineLimit(1)
               if let quality = song.quality {
                 Group {
@@ -962,6 +965,10 @@ private struct LibraryTracks: View {
           }.frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
         }.buttonStyle(.plain).accessibilityIdentifier("library.track." + song.id)
         Menu {
+          Button("修改名称") {
+            draftTitle = title
+            renaming = song
+          }
           Button(library.isFavorite(song) ? "取消收藏" : "添加到收藏") {
             library.favorite(song)
           }
@@ -983,8 +990,15 @@ private struct LibraryTracks: View {
         } label: {
           Image(systemName: "ellipsis.circle").padding(6)
         }
-        .accessibilityLabel("Actions for \(song.title)")
+        .accessibilityLabel("Actions for \(title)")
+        .accessibilityIdentifier("library.more." + song.id)
       }
     }.sheet(item: $artwork) { ArtworkPickerSheet(seed: $0, albumMode: false) }
+      .alert("修改名称", isPresented: Binding(get: { renaming != nil }, set: { if !$0 { renaming = nil } }), presenting: renaming) { song in
+        TextField("歌曲名称", text: $draftTitle)
+        Button("保存") { _ = library.rename(song, to: draftTitle) }
+          .disabled(draftTitle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+        Button("取消", role: .cancel) {}
+      }
   }
 }

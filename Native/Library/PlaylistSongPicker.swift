@@ -25,7 +25,7 @@ struct PlaylistSongPicker: View {
           }
         } else {
           ForEach(tracks) { song in
-            choice(song.title, ids: [song.id], existing: existing, subtitle: song.artist)
+            choice(library.displayTitle(for: song), ids: [song.id], existing: existing, subtitle: song.artist)
               .accessibilityIdentifier("library.track." + song.id)
           }
         }

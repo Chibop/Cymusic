@@ -29,6 +29,7 @@ final class Library: ObservableObject {
     var cachedArt: [String: String]?
     var albumArtwork: [String: String]?
     var songArtwork: [String: String]?
+    var displayTitles: [String: String]?
   }
 
   @Published private var store = Store()
@@ -123,6 +124,18 @@ final class Library: ObservableObject {
   var songs: [Song] { store.songs.map(resolved) }
   var favorites: [Song] { songs(for: store.favoriteIDs) }
   var playlists: [Playlist] { store.playlists }
+
+  // Keep aliases at the presentation boundary so matching always receives the original Song.
+  func displayTitle(for song: Song) -> String { store.displayTitles?[song.id] ?? song.title }
+
+  func rename(_ song: Song, to rawTitle: String) -> Bool {
+    let title = rawTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !title.isEmpty, localSongs.contains(where: { $0.id == song.id }) else { return false }
+    var next = store
+    if next.displayTitles == nil { next.displayTitles = [:] }
+    next.displayTitles?[song.id] = title
+    return save(next)
+  }
 
   func songs(for ids: [String]) -> [Song] {
     let lookup = Dictionary(

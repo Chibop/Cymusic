@@ -26,8 +26,20 @@ struct PlayerScreen: View {
           colors: [.black.opacity(0.35), .black.opacity(0.78)], startPoint: .top, endPoint: .bottom)
       }.ignoresSafeArea()
       VStack(spacing: 0) {
-        icon("chevron.down", "收起播放器", 17) { dismiss() }
-          .accessibilityIdentifier("player.dismiss")
+        ZStack {
+          if lyrics, let song = playback.current {
+            HStack(spacing: 0) {
+              Button { picker = LyricPickerContext(id: playback.generation, song: song) } label: {
+                Text("歌词版本").font(.subheadline).frame(minWidth: 44, minHeight: 44)
+              }.accessibilityIdentifier("player.lyricVersion")
+              Spacer()
+              sizeButton(increase: false)
+              sizeButton(increase: true)
+            }.padding(.horizontal, 12)
+          }
+          icon("chevron.down", "收起播放器", 17) { dismiss() }
+            .accessibilityIdentifier("player.dismiss")
+        }
         if playback.current == nil {
           Spacer()
           Image(systemName: "music.note.list").font(.largeTitle)
@@ -35,29 +47,19 @@ struct PlayerScreen: View {
           Spacer()
         } else if let song = playback.current {
           ScrollView {
-            VStack(spacing: 16) {
-              Spacer(minLength: 0)
+            VStack(spacing: lyrics ? 6 : 16) {
+              if !lyrics { Spacer(minLength: 0) }
               let side = min(geo.size.width - 64, max(120, geo.size.height * 0.41))
-              Group {
-                if lyrics {
-                  VStack(spacing: 0) {
-                    PlaybackLyrics(raw: song.lyrics, elapsed: playback.elapsed, size: lyricSize,
-                                   offset: lyricOffset, seek: playback.seek)
-                    HStack {
-                      Button { picker = LyricPickerContext(id: playback.generation, song: song) } label: {
-                        Text("歌词版本").frame(minHeight: 44)
-                      }
-                      Spacer()
-                      lyricMenu
-                    }
-                  }
-                } else {
-                  albumArt.frame(width: side, height: side)
-                    .clipShape(RoundedRectangle(cornerRadius: 12))
-                    .shadow(color: .black.opacity(0.3), radius: 12, y: 8).accessibilityHidden(true)
-                }
-              }.frame(height: side)
-              Spacer(minLength: 0)
+              if lyrics {
+                PlaybackLyrics(raw: song.lyrics, elapsed: playback.elapsed, size: lyricSize,
+                               offset: lyricOffset, seek: playback.seek)
+                  .frame(height: max(150, geo.size.height * 0.50))
+              } else {
+                albumArt.frame(width: side, height: side)
+                  .clipShape(RoundedRectangle(cornerRadius: 12))
+                  .shadow(color: .black.opacity(0.3), radius: 12, y: 8).accessibilityHidden(true)
+                Spacer(minLength: 0)
+              }
               HStack {
                 VStack(alignment: .leading, spacing: 3) {
                   Text(playback.current?.title ?? "").font(.title2.bold()).lineLimit(2)
@@ -133,6 +135,7 @@ struct PlayerScreen: View {
                   glyph(playback.mode.icon)
                 }.accessibilityLabel("播放模式：\(playback.mode.title)")
                 Spacer()
+                if lyrics { lyricMenu; Spacer() }
                 icon("list.bullet", "播放队列") { showQueue = true }
               }
             }.padding(.horizontal, min(geo.size.width * 0.08, 48)).frame(maxWidth: 610).frame(
@@ -188,25 +191,26 @@ struct PlayerScreen: View {
   }
   private func glyph(_ name: String, _ size: Double = 20) -> some View {
     Image(systemName: name).font(.system(size: size, weight: .medium)).frame(
-      minWidth: 44, minHeight: 44)
+      minWidth: 44, minHeight: 44).contentShape(Rectangle())
   }
   private func icon(
     _ name: String, _ title: String, _ size: Double = 20, _ action: @escaping () -> Void
   ) -> some View { Button(action: action) { glyph(name, size) }.accessibilityLabel(title) }
+  private func sizeButton(increase: Bool) -> some View {
+    icon(increase ? "textformat.size.larger" : "textformat.size.smaller", increase ? "放大歌词字号" : "缩小歌词字号") {
+      lyricSize = min(44, max(14, lyricSize + (increase ? 2 : -2)))
+    }.accessibilityValue("\(Int(lyricSize))")
+      .accessibilityIdentifier(increase ? "player.lyricLarger" : "player.lyricSmaller")
+      .disabled(increase ? lyricSize >= 44 : lyricSize <= 14)
+  }
   private var lyricMenu: some View {
     Menu {
-      ControlGroup {
-        Button("缩小") { lyricSize = max(14, lyricSize - 2) }
-        Button("放大") { lyricSize = min(44, lyricSize + 2) }
-      } label: {
-        Text("字号 \(Int(lyricSize))")
-      }
       Button("歌词提前 0.5 秒") { lyricOffset += 0.5 }
       Button("歌词延后 0.5 秒") { lyricOffset -= 0.5 }
       Button("重置偏移（\(lyricOffset, specifier: "%.1f") 秒）") { lyricOffset = 0 }
       Toggle("歌词页保持常亮", isOn: $keepAwake)
     } label: {
-      glyph("textformat.size")
+      glyph("slider.horizontal.3")
     }.accessibilityLabel("歌词设置")
   }
 }
@@ -284,7 +288,7 @@ private struct PlaybackLyrics: View {
             }.padding(.horizontal, 24).padding(
               .vertical, lines.first?.time != nil ? geo.size.height * 0.43 : 22)
           }
-        }.onChange(of: active) { id in
+        }.accessibilityIdentifier("player.lyricPane").onChange(of: active) { id in
           if let id = id ?? lines.first?.id {
             withAnimation(reduceMotion ? nil : .easeOut(duration: 0.10)) {
               proxy.scrollTo(id, anchor: .center)

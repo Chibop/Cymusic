@@ -3,7 +3,7 @@ import MMKV
 
 // Standalone integration test. Run using run.sh; every file belongs to the fixture.
 @main @MainActor struct MigrationTests {
-    static func main() throws {
+    static func main() async throws {
         let fm = FileManager.default
         let root = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? fm.removeItem(at: root) }
@@ -48,6 +48,7 @@ import MMKV
         let original = try pair.map { try Data(contentsOf: $0) }
         precondition(original == bytes)
         try checkCacheDeletion(root.appendingPathComponent("deletion"))
+        try await checkDisplayTitles(root.appendingPathComponent("titles"))
         library.deletePlaylist(library.playlists[1].id)
         library.favorite(library.favorites[0])
         var damaged = bytes[0]; damaged[10] ^= 1
@@ -60,6 +61,30 @@ import MMKV
         try Data([0xff]).write(to: saved); precondition(open().message != nil)
         let preserved = try Data(contentsOf: saved); precondition(preserved == Data([0xff]))
         print("PASS: official MMKV fixture, retry, native merge, file relocation, source strings, original bytes, one-time marker, corrupt input and index")
+    }
+
+    static func checkDisplayTitles(_ root: URL) async throws {
+        let docs = root.appendingPathComponent("Documents"), index = root.appendingPathComponent("Index")
+        try FileManager.default.createDirectory(at: docs, withIntermediateDirectories: true)
+        let audio = docs.appendingPathComponent("original.wav")
+        let bytes = Data([82,73,70,70,38,0,0,0,87,65,86,69,102,109,116,32,16,0,0,0,1,0,1,0,64,31,0,0,64,31,0,0,1,0,8,0,100,97,116,97,2,0,0,0,128,128])
+        try bytes.write(to: audio)
+        let a = Song(id: "one", title: "Original", artist: "Artist", platform: "fixture", nativeIDs: ["mid": "001"])
+        var b = a; b.id = "two"; b.nativeIDs = ["mid": "002"]
+        let library = Library(documents: docs, directory: index)
+        for song in [a,b] { library.registerCache(song, audio) }
+        library.importPlaylist("Pair", songs: [a,b])
+        precondition(library.rename(a, to: "  Alias  "))
+        precondition(!library.rename(a, to: " \n "))
+        await library.indexLocalFiles()
+        let reopened = Library(documents: docs, directory: index)
+        await reopened.indexLocalFiles()
+        let tracks = reopened.localTracks(reopened.playlists[0].songIDs)
+        precondition(tracks.map(reopened.displayTitle(for:)) == ["Alias", "Original"])
+        precondition(tracks.map(\.id) == [a.id,b.id] && tracks.map(\.nativeIDs) == [a.nativeIDs,b.nativeIDs])
+        precondition(tracks.allSatisfy { $0.title == a.title && $0.artist == a.artist && $0.platform == a.platform && $0.url == audio })
+        let remaining = try Data(contentsOf: audio); precondition(remaining == bytes)
+        print("PASS: display title, empty rejection, duplicate independence, indexing, playlist, file and provider identity after reload")
     }
 
     static func checkCacheDeletion(_ root: URL) throws {

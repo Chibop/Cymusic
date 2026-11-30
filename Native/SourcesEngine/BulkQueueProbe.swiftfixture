@@ -12,6 +12,61 @@ import Combine
     }
 }
 
+// Register before URLSession.shared is first used. In this mode only the
+// loopback transfer server and the selected catalog host are permitted.
+private final class AppleCatalogProbe: URLProtocol {
+    static let lock = NSLock()
+    static var hosts = [String]()
+    override class func canInit(with request: URLRequest) -> Bool { request.url?.host != "127.0.0.1" }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    override func stopLoading() {}
+    override func startLoading() {
+        let u = request.url!, host = u.host!
+        Self.lock.withLock { Self.hosts.append(host) }
+        let json: String
+        switch host {
+        case "songsearch.kugou.com":
+            json = #"{"status":1,"data":{"lists":[{"ID":"0410","AlbumID":"500","FileHash":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA","HQFileHash":"BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB","SQFileHash":"CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC","SongName":"KG","SingerName":"Artist","Duration":123}]}}"#
+        case "c.musicapp.migu.cn":
+            json = #"{"code":"000000","songResultData":{"result":[{"id":"001","contentId":"002","copyrightId":"003","name":"MG","singers":[{"name":"Artist"}],"albums":[{"name":"Studio"}]}]}}"#
+        default: fatalError("Unselected catalog: \(u)")
+        }
+        client?.urlProtocol(self, didReceive: HTTPURLResponse(url: u, statusCode: 200, httpVersion: nil, headerFields: nil)!, cacheStoragePolicy: .notAllowed)
+        client?.urlProtocol(self, didLoad: Data(json.utf8)); client?.urlProtocolDidFinishLoading(self)
+    }
+}
+
+@MainActor func verifyAppleCatalogs(_ dir: URL, _ base: String, _ preload: URL) async throws {
+    precondition(URLProtocol.registerClass(AppleCatalogProbe.self))
+    defer { URLProtocol.unregisterClass(AppleCatalogProbe.self) }
+    let engine = SourceEngine(store: dir.appendingPathComponent("apple-scripts"), preload: preload, matcher: { _ in fatalError("unscoped catalog") })
+    for label in ["blocked", "selected"] {
+        try await engine.importScript("""
+            lx.on(lx.EVENT_NAMES.request, async ({source,action,info}) => {
+              const m = info.musicInfo;
+              if(action !== 'musicUrl' || info.type !== 'flac') throw Error('unexpected route');
+              if(source === 'kg' && !(m.hash === 'A'.repeat(32) && m.songmid === '0410' && m.albumId === '500' && m._types.flac.hash === 'C'.repeat(32) && m._types['320k'].hash === 'B'.repeat(32))) throw Error('missing KG IDs');
+              if(source === 'mg' && !(m.id === '001' && m.contentId === '002' && m.copyrightId === '003')) throw Error('missing MG IDs');
+              return '\(base)/apple/\(label)/'+source+'?info='+encodeURIComponent(JSON.stringify(m));
+            });
+            const cap={type:'music',actions:['musicUrl'],qualitys:['flac']};
+            lx.send(lx.EVENT_NAMES.inited,{sources:{kg:cap,mg:cap,tx:cap,wy:cap}});
+            """, name: label)
+    }
+    let library = Library(), queue = DownloadCenter(engine: engine, library: library, journal: dir.appendingPathComponent("apple-queue"))
+    for site in ["kg", "mg"] {
+        let song = Song(id: "apple-library:" + UUID().uuidString, title: site.uppercased(), artist: "Artist", platform: "apple-library", album: "Studio", duration: 123)
+        defer { try? FileManager.default.removeItem(at: PlaybackFiles.folder(song)) }
+        queue.setAppleDownloadRoutes([engine.scripts[1].id: [site]]); queue.enqueueApple([song])
+        let deadline = Date().addingTimeInterval(20)
+        while !queue.pending.isEmpty && Date() < deadline { try await Task.sleep(nanoseconds: 20_000_000) }
+        guard queue.completed == 1, let file = queue.localFile(song) else { throw SourceFailure("\(site): \(queue.failures)") }
+        let bytes = try Data(contentsOf: file)
+        precondition(bytes.starts(with: Data("RIFF".utf8)) && library.localSongs.last?.audioSource == "selected" && library.localSongs.last?.id == song.id)
+    }
+    precondition(AppleCatalogProbe.lock.withLock { AppleCatalogProbe.hosts } == ["songsearch.kugou.com", "c.musicapp.migu.cn"])
+}
+
 @MainActor private func verifyRoutes(_ dir: URL, _ base: String, _ preload: URL) async throws {
     let engine = SourceEngine(store: dir.appendingPathComponent("routes"), preload: preload, matcher: { _ in fatalError("unscoped matcher called") })
     func script(_ label: String) -> String {

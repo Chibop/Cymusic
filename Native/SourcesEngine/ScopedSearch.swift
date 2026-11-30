@@ -21,7 +21,7 @@ struct ScopedSearchResults {
 
 extension SourceEngine {
     private func installed(_ script: SourceScript) throws -> SourceScript {
-        guard let current = scripts.first(where: { $0.id == script.id && $0.text == script.text }) else {
+        guard let current = destinationScripts.first(where: { $0.id == script.id && $0.text == script.text }) else {
             throw SourceFailure("音源已变更，请重新选择")
         }
         return current

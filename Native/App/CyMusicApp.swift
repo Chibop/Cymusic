@@ -121,7 +121,7 @@ struct RootScreen: View {
             Button { playback.toggle() } label: {
                 Image(systemName: playback.isPlaying ? "pause.fill" : "play.fill").frame(width: 44, height: 44)
             }.accessibilityLabel(playback.isPlaying ? "暂停" : "播放").accessibilityIdentifier("mini.toggle")
-        }.buttonStyle(.plain).padding(.leading, compact ? 4 : 12).padding(.trailing, compact ? 0 : 8)
+        }.buttonStyle(.plain).padding(.leading, compact ? 12 : 14).padding(.trailing, compact ? 0 : 8)
     }
 }
 

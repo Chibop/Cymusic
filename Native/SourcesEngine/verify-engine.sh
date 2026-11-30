@@ -140,6 +140,8 @@ import Foundation
             print("README example1 passed HTTP -> JSC -> URL with restored 320k and exported metadata")
         }
         try await verifyBulk(store.deletingLastPathComponent(), base, preload)
+        try await verifyAppleCatalogs(store.deletingLastPathComponent(), base, preload)
+        print("Verified Apple-library selected KG/MG catalogs, captured native IDs, downloaded bytes and saved index")
         if CommandLine.arguments.contains("--live") {
             do { let list = try await SourceCatalog.chart(); print("QQ chart: \(list.1.count)") } catch { print("QQ chart: \(error.localizedDescription)") }
             let known = Song(id: "004IArbh3ytHgR", title: "稻香", artist: "周杰伦", platform: "tx")
@@ -183,6 +185,8 @@ class Endpoint(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
         seen.append(self.path); times.append(time.monotonic())
         base = f"http://127.0.0.1:{self.server.server_port}"
+        if self.path.startswith('/apple/selected/'):
+            body = route_wav.getvalue(); self.send_response(200); self.send_header('Content-Type','audio/wav'); self.send_header('Content-Length',str(len(body))); self.end_headers(); self.wfile.write(body); return
         if self.path.startswith('/exact/'):
             _, _, label, site, track, tier = self.path.split('/')
             if tier == '320k': self.send_error(503); return

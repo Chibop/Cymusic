@@ -51,6 +51,34 @@ struct SourceScript: Codable, Identifiable {
 
 @MainActor final class SourceEngine: ObservableObject {
     enum Quality: String, Codable, CaseIterable { case low = "128k", standard = "320k", lossless = "flac" }
+    // Lanyue MIT: official standard-quality endpoints only. Never substitute another site.
+    static let lanyue = SourceScript(id: "builtin.lanyue", name: "蓝悦（内置）", text: #"""
+        function request(url) {
+          return new Promise((resolve,reject) => lx.request(url,{method:'get',timeout:8000},(e,r,b)=>{
+            if(e || !r || r.statusCode !== 200) reject(Error('站点未提供可用地址'));
+            else resolve(b);
+          }));
+        }
+        lx.on(lx.EVENT_NAMES.request, async ({source,action,info}) => {
+          if(action !== 'musicUrl' || info.type !== '128k') throw Error('不支持此音质');
+          const m=info.musicInfo; let url;
+          if(source==='kw') {
+            if(!/^\d+$/.test(m.id)) throw Error('缺少酷我编号');
+            url=String(await request('https://antiserver.kuwo.cn/anti.s?type=convert_url&format=mp3&response=url&rid=MUSIC_'+m.id)).trim();
+          } else if(source==='kg') {
+            if(!/^[a-f0-9]{32}$/i.test(m.hash)) throw Error('缺少酷狗哈希');
+            let row=await request('https://m.kugou.com/app/i/getSongInfo.php?cmd=playInfo&hash='+m.hash);
+            if(typeof row==='string') row=JSON.parse(row);
+            if(row.error || row.is_free_part==1 || Number(row.timeLength)>0 && Number(row.timeLength)<60) throw Error('该歌曲仅供试听或不可用');
+            url=row.url || row.play_url;
+          }
+          if(typeof url!=='string' || !/^https:\/\//i.test(url)) throw Error('站点未提供可用的 HTTPS 音频');
+          return url;
+        });
+        const cap={type:'music',actions:['musicUrl'],qualitys:['128k']};
+        lx.send(lx.EVENT_NAMES.inited,{sources:{kw:cap,kg:cap}});
+        """#, routes: ["kg":["musicUrl"],"kw":["musicUrl"]])
+    var destinationScripts: [SourceScript] { scripts + [Self.lanyue] }
     private struct Store: Codable { var scripts: [SourceScript]; var quality: Quality? }
     @Published private(set) var quality = Quality.low
 
@@ -238,6 +266,7 @@ struct SourceScript: Codable, Identifiable {
         func permits(_ id: String, _ platform: String) -> Bool {
             (pin == nil || (pin == id && native == platform)) && (routes == nil || routes?[id]?.contains(platform) == true)
         }
+        let installed = pin == Self.lanyue.id ? installed + [Self.lanyue] : installed
         if let pin, !installed.contains(where: { $0.id == pin }) { throw SourceFailure("搜索结果的音源已移除") }
         let scripts = installed.filter { item in
             (pin == nil || item.id == pin) && (routes == nil || routes?[item.id]?.isEmpty == false)
@@ -310,9 +339,22 @@ struct SourceScript: Codable, Identifiable {
                 if let matcher, routes == nil { found += try await matcher(song) }
                 else {
                     // Serial catalog lookups for bulk jobs, not PoolMatcher’s parallel fan-out.
-                    for service in ["tx", "wy"] where scripts.contains(where: { permits($0.id, service) && ($0.routes?[service]?.contains("musicUrl") ?? ($0.routes == nil)) }) {
+                    let personalLibrary = song.platform == "apple-library" || song.platform == "apple"
+                    let sites = personalLibrary ? ["tx", "wy", "kg", "mg", "kw"] : ["tx", "wy"]
+                    for service in sites where scripts.contains(where: { permits($0.id, service) && ($0.routes?[service]?.contains("musicUrl") ?? ($0.routes == nil)) }) {
+                        if found.contains(where: { $0.platform == service }) { continue }
                         try await BulkHTTP.current?.pace()
-                        do { found += try await PoolMatcher.candidates(for: song, services: [service]) }
+                        do {
+                            let query = "\(song.title) \(song.artist)"
+                            let native: [Song]
+                            switch service {
+                            case "kg": native = try await PoolCatalog.kugou(query)
+                            case "mg": native = try await PoolCatalog.migu(song.title)
+                            case "kw": native = try await PoolCatalog.kuwo(query)
+                            default: found += try await PoolMatcher.candidates(for: song, services: [service]); continue
+                            }
+                            if let match = PoolMatcher.match(song, in: native.filter { $0.platform == service }) { found.append(match) }
+                        }
                         catch { last = error }
                         try Task.checkCancellation(); try BulkHTTP.current?.check()
                     }
