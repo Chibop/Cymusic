@@ -78,7 +78,10 @@ struct RootScreen: View {
     private var settings: some View {
         NavigationStack {
             Form {
-                Section("本地音乐") { Button { importingSongs = true } label: { Label("导入歌曲", systemImage: "square.and.arrow.down") } }
+                Section("本地音乐") {
+                    Button { importingSongs = true } label: { Label("导入歌曲", systemImage: "square.and.arrow.down") }
+                    NavigationLink { TagScrapeScreen() } label: { Label("批量刮削本地音乐", systemImage: "tag") }
+                }
                 Section("播放来源") { NavigationLink { SourcesScreen() } label: { Label("自定义音源", systemImage: "dot.radiowaves.left.and.right") } }
                 Section("音乐资料库") { NavigationLink { AppleLibraryScreen() } label: { Label("同步 Apple Music 资料库", systemImage: "arrow.triangle.2.circlepath") } }
                 Section("专辑封面") { AlbumCoverSyncButton() }

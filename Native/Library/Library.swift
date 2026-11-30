@@ -327,7 +327,7 @@ final class Library: ObservableObject {
       for song in localSongs {
         guard let file = song.url, let stamp = DiskMedia.stamp(file) else { continue }
         let old = store.media?[song.id]
-        if old?.stamp == stamp
+        if old?.stamp == stamp && (old?.codec != "FLAC" || old?.checkedFLACPicture == true)
           && (old?.cover.map {
             FileManager.default.fileExists(atPath: base.appendingPathComponent($0).path)
           } ?? true)
@@ -427,11 +427,8 @@ final class Library: ObservableObject {
     }
   }
 
-  func removeCachedTrack(_ song: Song) {
-    guard let original = store.songs.first(where: { $0.id == song.id }), loadFailure == nil else {
-      return
-    }
-    let fm = FileManager.default
+  // Deletion and embedded tag writes must have exactly the same ownership boundary.
+  private func ownedPath(_ file: URL) -> String? {
     let support = index.deletingLastPathComponent().deletingLastPathComponent()
     let roots = ((LegacyMigration.audioFolders + ["Imported Music"]).map { (documents, $0) }
       + [(support, "PlaybackCache")]).map { base, name in
@@ -439,16 +436,40 @@ final class Library: ObservableObject {
       }
     // Accept container aliases (/var vs /private/var), but never follow a link
     // within an owned directory or treat an external file-picker URL as ours.
-    func ownedPath(_ file: URL) -> String? {
-      guard file.isFileURL, !file.pathComponents.contains("..") else { return nil }
-      for (root, canonicalRoot) in roots {
-        for prefix in [root, canonicalRoot] where file.path.hasPrefix(prefix + "/") {
-          let path = canonicalRoot + file.path.dropFirst(prefix.count)
-          if URL(fileURLWithPath: path).resolvingSymlinksInPath().path == path { return path }
-        }
+    guard file.isFileURL, !file.pathComponents.contains("..") else { return nil }
+    for (root, canonicalRoot) in roots {
+      for prefix in [root, canonicalRoot] where file.path.hasPrefix(prefix + "/") {
+        let path = canonicalRoot + file.path.dropFirst(prefix.count)
+        if URL(fileURLWithPath: path).resolvingSymlinksInPath().path == path { return path }
       }
-      return nil
     }
+    return nil
+  }
+
+  func tagScrapeFile(_ song: Song) -> URL? {
+    guard loadFailure == nil, let original = store.songs.first(where: { $0.id == song.id }),
+      let file = localFile(original), file == song.url, let path = ownedPath(file),
+      UTType(filenameExtension: file.pathExtension)?.conforms(to: .audio) == true
+        || ["mp4", "ogg", "opus", "flac"].contains(file.pathExtension.lowercased()) else { return nil }
+    return URL(fileURLWithPath: path)
+  }
+
+  func hasIndexedEmbeddedCover(_ song: Song, file: URL) -> Bool {
+    guard let m = store.media?[song.id], m.stamp == DiskMedia.stamp(file) else { return false }
+    return m.cover != nil
+  }
+
+  func indexedTagScrapeStamp(_ song: Song, file: URL) -> String? {
+    guard let stamp = store.media?[song.id]?.stamp, stamp == DiskMedia.stamp(file) else { return nil }
+    return stamp
+  }
+
+  func tagScrapeCodec(_ song: Song) -> String? { store.media?[song.id]?.codec }
+
+  func removeCachedTrack(_ song: Song) {
+    guard let original = store.songs.first(where: { $0.id == song.id }), loadFailure == nil else { return }
+    let fm = FileManager.default
+    let support = index.deletingLastPathComponent().deletingLastPathComponent()
     func registeredFiles(_ track: Song) -> [URL] {
       [store.documentsPaths[track.id].map { documents.appendingPathComponent($0) },
        store.supportPaths?[track.id].map { support.appendingPathComponent($0) },
@@ -707,6 +728,7 @@ private struct DiskMedia: Codable {
   var duration: Double?, track: Int?, disc: Int?, codec: String?, rate: Double?, bits: Int?,
     kbps: Int?
   var lyrics: String?
+  var checkedFLACPicture: Bool?
   var lossless = false
   var badge: String? {
     guard let codec else { return nil }
@@ -877,6 +899,41 @@ private struct DiskMedia: Codable {
         }
       }
     }
+    if m.codec == "FLAC" {
+      m.checkedFLACPicture = true
+      if m.cover == nil, let data = flacPicture(file) {
+        m.cover = saveCover(data, key: id + stamp, directory: directory)
+      }
+    }
     return m
+  }
+
+  // AVFoundation can expose FLAC text tags but omit the native PICTURE block.
+  // Walk metadata headers only; never map or read the audio payload.
+  private static func flacPicture(_ url: URL) -> Data? {
+    guard let handle = try? FileHandle(forReadingFrom: url) else { return nil }
+    defer { try? handle.close() }
+    do {
+      guard try handle.read(upToCount: 4) == Data("fLaC".utf8) else { return nil }
+      for _ in 0..<1024 {
+        guard let h = try handle.read(upToCount: 4), h.count == 4 else { break }
+        let size = h.dropFirst().reduce(0) { ($0 << 8) | Int($1) }
+        if h[0] & 0x7f == 6 && size <= 12_000_512 {
+          guard let block = try handle.read(upToCount: size), block.count == size else { break }
+          var i = 0
+          func number() -> Int? {
+            guard i + 4 <= block.count else { return nil }
+            defer { i += 4 }; return block[i..<i+4].reduce(0) { ($0 << 8) | Int($1) }
+          }
+          guard number() != nil, let mime = number() else { return nil }; i += mime
+          guard let description = number() else { return nil }; i += description + 16
+          guard let count = number(), count > 0, count == block.count - i else { return nil }
+          return block.subdata(in: i..<block.count)
+        }
+        if h[0] & 0x80 != 0 { break }
+        try handle.seek(toOffset: handle.offset() + UInt64(size))
+      }
+    } catch {}
+    return nil
   }
 }
