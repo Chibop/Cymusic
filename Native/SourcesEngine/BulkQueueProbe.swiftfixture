@@ -61,6 +61,7 @@ private final class AppleCatalogProbe: URLProtocol {
         let deadline = Date().addingTimeInterval(20)
         while !queue.pending.isEmpty && Date() < deadline { try await Task.sleep(nanoseconds: 20_000_000) }
         guard queue.completed == 1, let file = queue.localFile(song) else { throw SourceFailure("\(site): \(queue.failures)") }
+        guard let report = DownloadReports.recent.first, report.title == song.title, report.result == "成功", report.text.contains("传输响应 HTTP 200"), report.text.contains("登记资料库"), !report.text.contains("http://"), !report.text.contains(base) else { fatalError("下载诊断缺少阶段或包含私密链接") }
         let bytes = try Data(contentsOf: file)
         precondition(bytes.starts(with: Data("RIFF".utf8)) && library.localSongs.last?.audioSource == "selected" && library.localSongs.last?.id == song.id)
     }

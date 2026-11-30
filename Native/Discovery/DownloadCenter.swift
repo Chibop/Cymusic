@@ -187,6 +187,9 @@ private final class TransferObserver: NSObject, URLSessionDownloadDelegate, @unc
         defer { worker = nil; start() }
         while !Task.isCancelled, !isPaused, let job = state.jobs.first {
             let key = Key(job.song)
+            let trace = DownloadTrace()
+            let sites = job.routes.map { Set($0.values.flatMap { $0 }).map(DownloadTrace.site).sorted().joined(separator: ",") } ?? "按音源能力"
+            trace.note("入队来源 \(DownloadTrace.site(job.song.platform ?? ""))；允许站点 \(sites)；音质 \(DownloadTrace.tier(job.song.requestedQuality))；重试 \(job.retries)")
             defer { resetProgress() }
             do {
                 while let after = state.after, after > Date() {
@@ -197,14 +200,17 @@ private final class TransferObserver: NSObject, URLSessionDownloadDelegate, @unc
                 // Also pace boundaries between two scopes/songs.
                 try await Task.sleep(nanoseconds: 650_000_000)
                 let scope = BulkHTTP()
-                try await BulkHTTP.$current.withValue(scope) { try await transfer(job, scope: scope) }
+                try await DownloadTrace.$current.withValue(trace) { try await BulkHTTP.$current.withValue(scope) { try await transfer(job, scope: scope) } }
                 try Task.checkCancellation()
                 failures[key] = nil
+                DownloadReports.save(trace, song: job.song, result: "成功")
                 completed += 1; state.completed = completed
             } catch let error as BulkHTTP.Throttled {
                 // The whole queue stops at a 429, not just this script/quality.
                 // Long server deadlines are honored even across manual resume/relaunch.
                 let delay = max(error.retryAfter ?? 0, [2.0, 4.0, 8.0][min(job.retries, 2)])
+                trace.note("HTTP 429，等待 \(Int(min(delay, 864000))) 秒")
+                DownloadReports.save(trace, song: job.song, result: "限流等待")
                 state.after = Date().addingTimeInterval(delay); retryAfter = state.after
                 if !Task.isCancelled, !state.jobs.isEmpty {
                     state.jobs[0].retries += 1
@@ -215,6 +221,7 @@ private final class TransferObserver: NSObject, URLSessionDownloadDelegate, @unc
                 persist(); continue
             } catch {
                 guard !Task.isCancelled else { return }
+                DownloadReports.save(trace, song: job.song, result: "失败 · " + DownloadTrace.reason(error))
                 failures[key] = L10n.message(for: error)
             }
             pending.remove(key); state.jobs.removeFirst(); persist()
@@ -229,9 +236,11 @@ private final class TransferObserver: NSObject, URLSessionDownloadDelegate, @unc
         request.setValue("identity", forHTTPHeaderField: "Accept-Encoding")
         let (temp, response) = try await TransferObserver.download(request, update: progress)
         defer { try? FileManager.default.removeItem(at: temp) }
+        DownloadTrace.current?.note("传输响应 HTTP \((response as? HTTPURLResponse)?.statusCode ?? 0)，预期字节 \(response.expectedContentLength)")
         try BulkHTTP.check(response)
         guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode), http.statusCode != 206 else { throw URLError(.badServerResponse) }
         let size = Int64(try temp.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0)
+        DownloadTrace.current?.note("收到 \(size) 字节，开始校验音频")
         guard size > 0 else { throw URLError(.zeroByteResource) }
         let encoded = http.value(forHTTPHeaderField: "Content-Encoding")?.lowercased()
         if (encoded == nil || encoded == "identity"), response.expectedContentLength >= 0, size != response.expectedContentLength {
@@ -289,6 +298,7 @@ private final class TransferObserver: NSObject, URLSessionDownloadDelegate, @unc
                 if let lyrics = try await SourceEngine.downloadLyrics(media.match), PlaybackLyric.parse(lyrics).contains(where: { $0.time != nil }) { saved.lyrics = lyrics }
             } catch { /* Preserve the validated audio even if metadata fails. */ }
         }
+        DownloadTrace.current?.note("文件已保存，登记资料库")
         library.registerCache(saved, media.url)
         try scope.check()
         guard library.localSongs.contains(where: { $0.id == saved.id && $0.url == media.url }) else { throw CocoaError(.fileWriteUnknown) }

@@ -15,6 +15,7 @@
 		2F7E5BDA39BE8B774948888C /* CyMusicShare.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = F5A6C410181D5358EF749B60 /* CyMusicShare.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
 		34B5D3EFC0CD254B4E79CB57 /* PlaylistSheetTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1E2595E245EBCC61F736EB3B /* PlaylistSheetTests.swift */; };
 		3541A40650176FAF8A683C30 /* AppleLibraryScreen.swift in Sources */ = {isa = PBXBuildFile; fileRef = B8580840BEA2D793AF0F2D63 /* AppleLibraryScreen.swift */; };
+		3708987E3DC3B239D27B4EA1 /* DownloadDiagnosticsScreen.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2117037E43EAB583A87D9618 /* DownloadDiagnosticsScreen.swift */; };
 		3B207BBA7A8AC0EF9B256C25 /* PlaylistCover.swift in Sources */ = {isa = PBXBuildFile; fileRef = A935719587E846A569E09A17 /* PlaylistCover.swift */; };
 		3D2972C88CF63CC10767344D /* Catalog.swift in Sources */ = {isa = PBXBuildFile; fileRef = 21BCD60D60272E20F16D0789 /* Catalog.swift */; };
 		3D56442D838445837BFA7F56 /* Playback.swift in Sources */ = {isa = PBXBuildFile; fileRef = 67B3D9AC8610D0720F0E0210 /* Playback.swift */; };
@@ -55,6 +56,7 @@
 		AEE255EE8FEA587151188E53 /* AlbumCoverSyncButton.swift in Sources */ = {isa = PBXBuildFile; fileRef = 820C8C9172437F16BCF02DBB /* AlbumCoverSyncButton.swift */; };
 		B6CEE390DD754F437891A1B4 /* PlaybackMedia.swift in Sources */ = {isa = PBXBuildFile; fileRef = 82C491E5D131CC4F8D3577C2 /* PlaybackMedia.swift */; };
 		BFBB44AB1528A6CA6F6B790A /* Localizable.strings in Resources */ = {isa = PBXBuildFile; fileRef = 4920379E5DC7D7CA2895B614 /* Localizable.strings */; };
+		C20A9DB04C5A98DFE4F8E289 /* DownloadTrace.swift in Sources */ = {isa = PBXBuildFile; fileRef = DBF41E4B59D85D7A94782174 /* DownloadTrace.swift */; };
 		C26EAEBEA0A27F5C40B7DAE0 /* LibraryRotationTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 96A4CACA08154F20BA95E707 /* LibraryRotationTests.swift */; };
 		D1D2DF24ABA657B576650766 /* LyricVersionPicker.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5D4B66504CE563168D3F810B /* LyricVersionPicker.swift */; };
 		D8F165E9C26EAB9D6D0E5238 /* user-api-preload.js in Resources */ = {isa = PBXBuildFile; fileRef = 5E5EC19FD8A1E2B67F336C60 /* user-api-preload.js */; };
@@ -110,6 +112,7 @@
 		13D29968316A67087268F36F /* SearchScreen.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SearchScreen.swift; sourceTree = "<group>"; };
 		1E2595E245EBCC61F736EB3B /* PlaylistSheetTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PlaylistSheetTests.swift; sourceTree = "<group>"; };
 		2101E01BAEA5D1CAC9ABFD44 /* SourceEngine.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SourceEngine.swift; sourceTree = "<group>"; };
+		2117037E43EAB583A87D9618 /* DownloadDiagnosticsScreen.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DownloadDiagnosticsScreen.swift; sourceTree = "<group>"; };
 		21BCD60D60272E20F16D0789 /* Catalog.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Catalog.swift; sourceTree = "<group>"; };
 		2391A84C728AB05C6BAE15F8 /* AlbumCoverSyncFixtureChecks.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AlbumCoverSyncFixtureChecks.swift; sourceTree = "<group>"; };
 		2C8BEEE88E58A3059EA33C07 /* SourceScreens.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SourceScreens.swift; sourceTree = "<group>"; };
@@ -152,6 +155,7 @@
 		CB50860851865097F51E9617 /* ArtworkTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ArtworkTests.swift; sourceTree = "<group>"; };
 		CD34FB76DD2F620CAE09EEA9 /* SharedSourceReceiver.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SharedSourceReceiver.swift; sourceTree = "<group>"; };
 		CDFFE292D97C739614B980E9 /* AppleLibraryFixtureChecks.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppleLibraryFixtureChecks.swift; sourceTree = "<group>"; };
+		DBF41E4B59D85D7A94782174 /* DownloadTrace.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DownloadTrace.swift; sourceTree = "<group>"; };
 		DD72E4F26A79AC010F95F059 /* check.py */ = {isa = PBXFileReference; lastKnownFileType = text.script.python; path = check.py; sourceTree = "<group>"; };
 		DDF6D4C63A19FD0A400F2584 /* Security.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = Security.framework; path = System/Library/Frameworks/Security.framework; sourceTree = SDKROOT; };
 		DEB5C4FA9DAC6661427C7DEB /* Library.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Library.swift; sourceTree = "<group>"; };
@@ -210,6 +214,7 @@
 			isa = PBXGroup;
 			children = (
 				21BCD60D60272E20F16D0789 /* Catalog.swift */,
+				DBF41E4B59D85D7A94782174 /* DownloadTrace.swift */,
 				7B594F83E305A5AAFB2B8576 /* Lanyue-LICENSE.txt */,
 				F15D976F40E2BF7589E0B6BF /* PoolCatalog.swift */,
 				11610CCBD6A95F6AB96932F8 /* PoolMatcher.swift */,
@@ -329,6 +334,7 @@
 			isa = PBXGroup;
 			children = (
 				364291DFBED8A1FCD1C3F493 /* CyMusicApp.swift */,
+				2117037E43EAB583A87D9618 /* DownloadDiagnosticsScreen.swift */,
 				E28D933E69BFF664D931D934 /* DownloadedAudioCleanup.swift */,
 				577C1EF69144019212BF1E51 /* LanguageSettings.swift */,
 				03FD87B1E7CDB6B6253F63D7 /* Song.swift */,
@@ -521,6 +527,8 @@
 				6C45CFB7B8C567B2F2D61171 /* DiscoveryCatalog.swift in Sources */,
 				FBA789E03101BCAF8FCE218B /* DiscoveryScreen.swift in Sources */,
 				7CE1C13D8A81828248C71476 /* DownloadCenter.swift in Sources */,
+				3708987E3DC3B239D27B4EA1 /* DownloadDiagnosticsScreen.swift in Sources */,
+				C20A9DB04C5A98DFE4F8E289 /* DownloadTrace.swift in Sources */,
 				8860BF8515FD064B5FF5FF97 /* DownloadedAudioCleanup.swift in Sources */,
 				E68240496C36ED6B125BB747 /* LanguageSettings.swift in Sources */,
 				AE3F487767DE6E6DAC561D6D /* LegacyMigration.swift in Sources */,
@@ -629,7 +637,7 @@
 				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
 				CODE_SIGN_STYLE = Automatic;
 				COPY_PHASE_STRIP = NO;
-				CURRENT_PROJECT_VERSION = 12;
+				CURRENT_PROJECT_VERSION = 13;
 				DEBUG_INFORMATION_FORMAT = dwarf;
 				ENABLE_STRICT_OBJC_MSGSEND = YES;
 				ENABLE_TESTABILITY = YES;
@@ -649,7 +657,7 @@
 				GCC_WARN_UNUSED_VARIABLE = YES;
 				GENERATE_INFOPLIST_FILE = YES;
 				IPHONEOS_DEPLOYMENT_TARGET = 16.4;
-				MARKETING_VERSION = 1.10.1;
+				MARKETING_VERSION = 1.10.2;
 				MTL_ENABLE_DEBUG_INFO = INCLUDE_SOURCE;
 				MTL_FAST_MATH = YES;
 				ONLY_ACTIVE_ARCH = YES;
@@ -697,7 +705,7 @@
 				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
 				CODE_SIGN_STYLE = Automatic;
 				COPY_PHASE_STRIP = NO;
-				CURRENT_PROJECT_VERSION = 12;
+				CURRENT_PROJECT_VERSION = 13;
 				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
 				ENABLE_NS_ASSERTIONS = NO;
 				ENABLE_STRICT_OBJC_MSGSEND = YES;
@@ -711,7 +719,7 @@
 				GCC_WARN_UNUSED_VARIABLE = YES;
 				GENERATE_INFOPLIST_FILE = YES;
 				IPHONEOS_DEPLOYMENT_TARGET = 16.4;
-				MARKETING_VERSION = 1.10.1;
+				MARKETING_VERSION = 1.10.2;
 				MTL_ENABLE_DEBUG_INFO = NO;
 				MTL_FAST_MATH = YES;
 				PRODUCT_NAME = "$(TARGET_NAME)";

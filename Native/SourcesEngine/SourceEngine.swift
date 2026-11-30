@@ -305,7 +305,9 @@ struct SourceScript: Codable, Identifiable {
                 for level in await session.qualities(for: candidate, preferred: quality, best: best || requestedQuality != nil) where (exact == nil || level == exact) && (requestedQuality == nil || level == requestedQuality) {
                     do {
                         try await BulkHTTP.current?.pace()
+                        DownloadTrace.current?.note("脚本 #\((installed.firstIndex { $0.id == item.id } ?? 0) + 1) · \(DownloadTrace.site(platform)) · \(DownloadTrace.tier(level)) · 请求播放地址")
                         let url = try await session.requestURL(candidate, quality: level)
+                        DownloadTrace.current?.note("取得地址，尝试下载")
                         try BulkHTTP.current?.check()
                         try Task.checkCancellation()
                         let accepted = try await accept(url)
@@ -320,7 +322,7 @@ struct SourceScript: Codable, Identifiable {
                             }
                         }
                         return (accepted, candidate, item.name, level)
-                    } catch { try BulkHTTP.current?.check(); try Task.checkCancellation(); last = error }
+                    } catch { DownloadTrace.current?.note("本次尝试失败 · " + DownloadTrace.reason(error)); try BulkHTTP.current?.check(); try Task.checkCancellation(); last = error }
                 }
             }
             return nil
@@ -342,6 +344,7 @@ struct SourceScript: Codable, Identifiable {
                     let personalLibrary = song.platform == "apple-library" || song.platform == "apple"
                     let sites = personalLibrary ? ["tx", "wy", "kg", "mg", "kw"] : ["tx", "wy"]
                     for service in sites where scripts.contains(where: { permits($0.id, service) && ($0.routes?[service]?.contains("musicUrl") ?? ($0.routes == nil)) }) {
+                        DownloadTrace.current?.note("匹配站点 \(DownloadTrace.site(service))")
                         if found.contains(where: { $0.platform == service }) { continue }
                         try await BulkHTTP.current?.pace()
                         do {
@@ -361,6 +364,7 @@ struct SourceScript: Codable, Identifiable {
                 }
             } catch { last = error }
             try Task.checkCancellation(); try BulkHTTP.current?.check()
+            DownloadTrace.current?.note("匹配结果 \(found.count) 首")
             return found
         }
         func run() async throws -> Media {

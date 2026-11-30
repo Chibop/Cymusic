@@ -82,6 +82,7 @@ struct RootScreen: View {
                 Section("播放来源") { NavigationLink { SourcesScreen() } label: { Label("自定义音源", systemImage: "dot.radiowaves.left.and.right") } }
                 Section("音乐资料库") { NavigationLink { AppleLibraryScreen() } label: { Label("同步 Apple Music 资料库", systemImage: "arrow.triangle.2.circlepath") } }
                 Section("专辑封面") { AlbumCoverSyncButton() }
+                Section("诊断") { NavigationLink { DownloadDiagnosticsScreen() } label: { Label("下载诊断", systemImage: "doc.text.magnifyingglass") } }
                 Section("外观") { Picker("主题", selection: $appearance) { Text("跟随系统").tag(0); Text("浅色").tag(1); Text("深色").tag(2) } }
             }.navigationTitle("设置")
             .fileImporter(isPresented: $importingSongs, allowedContentTypes: [.audio], allowsMultipleSelection: true) { result in

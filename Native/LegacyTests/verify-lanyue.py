@@ -31,7 +31,7 @@ with TemporaryDirectory() as tmp, ThreadingHTTPServer(('127.0.0.1', 0), AudioCap
     subprocess.run(['xcrun', 'clang', '-fobjc-arc', '-c', 'Runtime/CyMusicUserApiRuntime.m', '-o', obj], cwd=root, check=True)
     subprocess.run(['xcrun', 'swiftc', '-import-objc-header', 'Runtime/CyMusicUserApiRuntime.h', '-framework', 'JavaScriptCore', '-framework', 'Security', obj,
                     '../App/LanguageSettings.swift', '../App/Song.swift', 'Catalog.swift', 'PoolCatalog.swift', 'PoolMatcher.swift', 'ProviderSession.swift',
-                    'SourceEngine.swift', 'ScopedSearch.swift', '../LegacyTests/LanyueCatalogProbe.swift', '-o', exe], cwd=root, check=True)
+                    'DownloadTrace.swift','SourceEngine.swift', 'ScopedSearch.swift', '../LegacyTests/LanyueCatalogProbe.swift', '-o', exe], cwd=root, check=True)
     for mode in ([[], ['--live']] if '--live' in sys.argv else [[]]):
         seen.clear()
         store = Path(tmp) / ('live.json' if mode else 'fixture.json')
