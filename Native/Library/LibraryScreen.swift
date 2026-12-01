@@ -61,14 +61,14 @@ struct LibraryScreen: View {
   }
   @State private var albums: [ShelfAlbum] = []
   @State private var selected = 0
-  private enum Page: Hashable { case albums, oak, tracks(ShelfCollection), playing }
+  private enum Page: Hashable { case albums, tracks(ShelfCollection), playing }
   @State private var pages: [Page] = [.albums]
   private var page: Page { pages.last ?? .albums }
   private var collection: ShelfCollection {
     for entry in pages.reversed() {
       switch entry {
       case .tracks(let scope): return scope
-      case .albums, .oak: return .all
+      case .albums: return .all
       case .playing: continue
       }
     }
@@ -83,7 +83,7 @@ struct LibraryScreen: View {
   @State private var songs: [Song] = []
   @State private var songIndex = 0
   private var menuPages: [Page] {
-    [.tracks(.favorites), .oak, .tracks(.all)] + library.playlists.map { .tracks(.playlist($0.id)) } + [.playing]
+    [.tracks(.favorites), .albums, .tracks(.all)] + library.playlists.map { .tracks(.playlist($0.id)) } + [.playing]
   }
   private var browsingSongs: Bool { if case .tracks = page { return true }; return false }
   private var hasQueue: Bool { !playback.queue.isEmpty && playback.current != nil }
@@ -120,7 +120,7 @@ struct LibraryScreen: View {
     }
   }
   private func setDrawer(_ open: Bool) {
-    if open { menuFocus = page == .albums ? .oak : page }
+    if open { menuFocus = page }
     withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.30)) { drawerOpen = open }
   }
   private func menu() { setDrawer(!drawerOpen) }
@@ -207,7 +207,7 @@ struct LibraryScreen: View {
         return false
       }
       if case .playlist(let id) = sheetSelection, !ids.contains(id) { sheetSelection = .all }
-      if !menuPages.contains(menuFocus) { menuFocus = page == .albums ? .oak : page }
+      if !menuPages.contains(menuFocus) { menuFocus = page }
     }
     .onAppear { refreshShelf() }
     .modifier(TrackPresenter(selection: $trackAction))
@@ -280,7 +280,7 @@ struct LibraryScreen: View {
   private func menuRow(_ row: Page) -> some View {
     let label: (String, String)
     switch row {
-    case .albums, .oak: label = ("专辑列表", "square.stack")
+    case .albums: label = ("专辑列表", "square.stack")
     case .playing: label = ("正在播放", "play.circle")
     case .tracks(.favorites): label = ("我喜欢的", "heart")
     case .tracks(.all): label = ("全部歌曲", "music.note.list")
@@ -301,9 +301,7 @@ struct LibraryScreen: View {
   }
   private var landscapeDisplay: some View {
     VStack(spacing: 0) {
-      if page == .oak {
-        oakWall
-      } else if count > 0 {
+      if count > 0 {
         shelf(activate: playPause)
         caption
         focusedTrackActions
@@ -385,9 +383,7 @@ struct LibraryScreen: View {
       .font(.caption).foregroundStyle(.primary).padding(.horizontal, 12).frame(height: browsingSongs ? 44 : pages.count > 1 ? 36 : 27)
       .background(.regularMaterial)
       .overlay(alignment: .bottom) { Divider() }
-      if page == .oak {
-        oakWall
-      } else if count > 0 {
+      if count > 0 {
         shelf(activate: center)
         caption.frame(minHeight: min(108, height * 0.26)).layoutPriority(1)
       } else {
@@ -405,12 +401,28 @@ struct LibraryScreen: View {
         RoundedRectangle(cornerRadius: 10).stroke(.white.opacity(0.7), lineWidth: 1).allowsHitTesting(false))
   }
 
-  private var oakWall: some View {
-    OakAlbumWall(albums: albums, focus: selected) { index in
-      selected = index
+}
+
+struct AlbumsTabScreen: View {
+  @EnvironmentObject private var library: Library
+  @EnvironmentObject private var playback: Playback
+  @State private var albums: [ShelfAlbum] = []
+  @State private var selectedID: String?
+  @State private var detail: ShelfAlbum?
+  var body: some View {
+    OakAlbumWall(albums: albums, focus: albums.firstIndex { $0.id == selectedID } ?? -1) { index in
+      selectedID = albums[index].id
       detail = albums[index]
-    }
+    }.navigationTitle("专辑").navigationBarTitleDisplayMode(.inline)
+      .onAppear { refresh() }.onChange(of: library.shelfRevision) { _ in refresh() }
+      .task { await library.indexLocalFiles() }
+      .sheet(item: $detail) { album in
+        NavigationStack { AlbumDetail(album: album) { tracks, index in
+          playback.play(tracks, index: index); detail = nil
+        } }.presentationDragIndicator(.visible)
+      }
   }
+  private func refresh() { albums = ShelfAlbum.collect(library, songs: library.localSongs) }
 }
 
 private enum OakShelfLayout {

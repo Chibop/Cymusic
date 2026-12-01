@@ -10,6 +10,8 @@ final class PlaylistSheetTests: XCTestCase {
     XCTAssertTrue(flow.waitForExistence(timeout: 5), "Seed playlist-sheet.py first")
     app.buttons["library.menu"].tap(); app.buttons["专辑列表"].tap()
     let tile = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'library.oak.album.'")).firstMatch
+    XCTAssertTrue(flow.exists); XCTAssertFalse(tile.exists)
+    app.tabBars.buttons["专辑"].tap()
     XCTAssertTrue(tile.waitForExistence(timeout: 4)); tile.tap()
     XCTAssertTrue(app.staticTexts["library.albumDetail"].exists)
     let more = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'library.more.'")).firstMatch
@@ -41,7 +43,7 @@ final class PlaylistSheetTests: XCTestCase {
     app.navigationBars.buttons["取消"].tap()
     openAction("删除缓存歌曲"); XCTAssertTrue(app.alerts["删除缓存歌曲？"].exists)
     app.alerts.buttons["取消"].tap(); XCTAssertTrue(more.exists)
-    app.buttons["关闭"].tap(); app.buttons["library.back"].tap()
+    app.buttons["关闭"].tap(); app.tabBars.buttons["资料库"].tap()
     XCTAssertTrue(flow.exists)
     app.buttons["library.menu"].tap(); app.buttons["全部歌曲"].tap(); verifyRenameDialog()
     app.buttons["library.toolbarMenu"].tap(); app.buttons["全部歌曲"].tap(); verifyRenameDialog()

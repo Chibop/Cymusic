@@ -35,7 +35,7 @@ struct RootScreen: View {
     @EnvironmentObject private var library: Library
     @EnvironmentObject private var engine: SourceEngine
     @AppStorage("appearance") private var appearance = 0
-    private enum Page: Hashable { case library, search, settings }
+    private enum Page: Hashable { case library, albums, search, settings }
     @State private var page = Page.library
     @State private var importingSongs = false
     @State private var playerShown = false
@@ -62,6 +62,7 @@ struct RootScreen: View {
     @available(iOS 26.0, *) private var modernTabs: some View {
         TabView(selection: $page) {
             Tab("资料库", systemImage: "music.note.list", value: Page.library) { NavigationStack { LibraryScreen() } }
+            Tab("专辑", systemImage: "square.stack", value: Page.albums) { NavigationStack { AlbumsTabScreen() } }
             Tab("搜索", systemImage: "magnifyingglass", value: Page.search) { NavigationStack { SearchScreen() } }
             Tab("设置", systemImage: "gearshape", value: Page.settings) { settings }
         }.tabBarMinimizeBehavior(.onScrollDown).tint(.blue)
@@ -70,6 +71,7 @@ struct RootScreen: View {
     private var legacyTabs: some View {
         TabView(selection: $page) {
             NavigationStack { LibraryScreen() }.tabItem { Label("资料库", systemImage: "music.note.list") }.tag(Page.library)
+            NavigationStack { AlbumsTabScreen() }.tabItem { Label("专辑", systemImage: "square.stack") }.tag(Page.albums)
             NavigationStack { SearchScreen() }.tabItem { Label("搜索", systemImage: "magnifyingglass") }.tag(Page.search)
             settings.tabItem { Label("设置", systemImage: "gearshape") }.tag(Page.settings)
         }.tint(.blue)
